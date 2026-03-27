@@ -12,6 +12,8 @@ def main():
         page_manager.device_list_page_obj,
         page_manager.overview_page_obj,
         page_manager.device_detail_page_obj,
+        page_manager.device_grader_page_obj,
+        page_manager.privacy_labels_page_obj,
         page_manager.settings_page_obj
     ]
 

@@ -5,6 +5,8 @@ Constructs all the pages in a single module.
 import streamlit as st
 import device_list_page
 import device_detail_page
+import device_grader_page
+import privacy_labels_page
 import settings_page
 import overview_page
 import functools
@@ -136,4 +138,16 @@ settings_page_obj = get_page(
     title='Settings',
     material_icon='settings',
     show_page_func=settings_page.show
+)
+
+device_grader_page_obj = get_page(
+    title='Device Grader',
+    material_icon='security',
+    show_page_func=device_grader_page.show
+)
+
+privacy_labels_page_obj = get_page(
+    title='Privacy Labels',
+    material_icon='label',
+    show_page_func=privacy_labels_page.show
 )
