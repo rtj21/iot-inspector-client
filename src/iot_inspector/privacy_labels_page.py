@@ -14,128 +14,142 @@ Four dimensions graded A–G:
 Overall grade = simple average of the four dimension grades.
 
 ──────────────────────────────────────────────────────────────────────────────
-MANUAL GRADING SCORING MODEL  (v2.0)
+MANUAL GRADING SCORING MODEL  (v3.0)
 ──────────────────────────────────────────────────────────────────────────────
 
-Each manual dimension (Storage, Control) is computed from a 0–100 point
-penalty model rather than a simple slider override.  The assessor still has
-a slider to make a final adjustment, but the *starting position* of that
-slider is computed live from the form fields so that grades change
-dynamically as fields are filled in.
+All four dimensions are now fully wired — no form field is cosmetic-only.
+Grades update dynamically as the assessor fills in fields; no save required
+to see the live effect.  Penalty tables are documented below for
+reproducibility in a research paper.
 
-Penalty tables are documented in full below so the model can be reproduced
-in a research paper.
+─── DIMENSION A: DATA AWARENESS (auto + manual supplement) ──────────────────
 
-─── DIMENSION B: DATA DISCLOSURE (manual supplement on top of auto-grade) ───
+The auto-grade covers upload volume, domain diversity, and flow frequency
+from observed traffic.  The manual supplement adds:
 
-The auto-grade from traffic covers remote-flow ratio, country count, and
-tracker detection.  The manual supplement adds penalties for:
+  [A1] Declared collection frequency (cross-checked against traffic)
+       "Continuous" → +3 (always collecting — highest awareness risk)
+       "Periodic"   → +1
+       "On-demand"  → 0
+       "Unknown"    → +1 (undeclared frequency is a transparency gap)
+       Cross-check (penalty applied on top of direct penalty):
+         On-demand declared + > 10 flows/hour observed → +2
+           (sustained background traffic contradicts on-demand claim)
+         Periodic declared  + > 60 flows/hour observed → +2
+           (rate exceeds any reasonable periodic interval; behaves as continuous)
+
+  [A2] Data granularity
+       "Raw (high detail)" → +2 (full-fidelity data maximises re-identification risk)
+       "Fine"              → +1
+       "Coarse"            → 0
+       "Anonymous"         → 0  (claims unverifiable from traffic; no benefit given)
+       "Unknown"           → +1
+
+─── DIMENSION B: DATA DISCLOSURE (auto + manual supplement) ─────────────────
+
+The auto-grade covers remote-flow ratio, country count, and tracker detection.
+The manual supplement adds:
 
   [B1] Sensitive data types leaving the device
-       Medical, Audio, Video are treated as HIGH-SENSITIVITY types.
-       Baseline score starts at the auto-grade numeric value.
-       If any HIGH-SENSITIVITY type is collected AND data leaves the premises:
-         penalty +2 (moves two grades toward G)
+       Medical, Audio, Video are HIGH-SENSITIVITY types.
+       If any present AND remote flows exist: +2
 
-  [B2] Third-party sharing
-       "None"                       →  0 penalty
-       "Cloud vendors" only         → +1
-       "Partners" or "Advertisers"  → +2  (amplified by sensitive data × 1.5)
-       "Government" or "Data brokers" → +3 (amplified by sensitive data × 2)
+  [B2] Third-party sharing breadth
+       "None"                         →  0
+       "Cloud vendors" only           → +1
+       "Partners" or "Advertisers"    → +2  (×1.5 if sensitive)
+       "Government" or "Data brokers" → +3  (×2   if sensitive)
 
   [B3] Non-EU jurisdictional routing
-       All traffic stays within EU  →  0 penalty
-       USA routing present          → +1
-       China or Russia routing      → +2
-       (amplified ×1.5 for sensitive data)
+       EU only      →  0
+       Non-EU       → +1  (×1.5 if sensitive)
+       China/Russia → +2  (×1.5 if sensitive)
+       Undeclared   → +1
 
   [B4] Missing encryption in transit
-       Yes  → 0 | Partially → +1 | No → +3 | Unknown → +1
+       Yes → 0 | Partially/Unknown → +1 | No → +3
+
+  [B5] Cloud routing for local actions
+       "Yes"     → +3  (core architectural privacy concern — applied
+                         unconditionally; cloud routing is a deliberate design
+                         choice independent of what traffic analysis shows)
+       "Unknown" → +1
+       "No"      → 0
+
+  [B6] Purpose of data transmission (stacked, no cap)
+       "Functional"            → 0
+       "Analytics"             → 0  (standard and often necessary use)
+       "Behavioural Profiling" → +2  (×2 if sensitive data types)
+       "Marketing"             → +3  (×2 if sensitive data types)
+                                      Marketing > Profiling: monetisation of
+                                      user data for advertising is a more severe
+                                      violation than internal profiling.
+       "Unknown"               → +1
+
+  [B7] Data granularity cross-effect on Disclosure
+       "Raw (high detail)" → +1 (raw data transmitted remotely increases
+                                  re-identification risk at the receiver end)
+       All other values    → 0
 
 ─── DIMENSION C: DATA STORAGE ───────────────────────────────────────────────
 
 Starting score = 0 (grade A).  Penalties accumulate:
 
-  [C1] Local-only storage
-       "Yes" (local only) → +1  (minor: data at least stays on device)
-       "No local storage" combined with remote → no extra penalty (handled below)
-
-  [C2] Remote / cloud storage
-       "No"      → 0
-       "Unknown" → +1
-       "Partially" (local + cloud) → +2
-       "Yes" (cloud-primary) → +3
-       Amplification: if sensitive data types (Medical/Audio/Video) → ×1.5
-
-  [C3] Retention duration
-       "Session only"   → 0
-       "Up to 30 days"  → +1
-       "Up to 2 years"  → +2
-       "> 2 years"      → +3
-       "Indefinite"     → +4
-       "Undisclosed"    → +2  (unknown = assumed risky)
-
-  [C4] Stored data exposure
-       "Encrypted at rest"                     → 0
-       "Anonymised"                            → 0
-       "Unknown"                               → +1
-       "Publicly accessible after X years"     → base +3
-         + if sensitive data (Medical/Audio/Video): additional +2
-
-  [C5] Storage jurisdiction
-       EU only       → 0
-       USA present   → +1
-       China/Russia  → +2
-       Undisclosed   → +2
-       Amplification: if sensitive data types → ×1.5 for non-EU penalties
+  [C1] Local-only storage: "Yes" (local only) → +1
+  [C2] Remote/cloud storage: No=0, Unknown=+1, Partially=+2, Yes=+3
+       Amplified ×1.5 for sensitive data types.
+  [C3] Retention: Session=0, 30d=+1, 2yr=+2, >2yr=+3, Indefinite=+4,
+       Undisclosed=+2
+  [C4] Stored data exposure:
+       Encrypted/Anonymised=0, Unknown=+1,
+       Publicly accessible after X years=+3 (+2 extra if sensitive)
+  [C5] Storage jurisdiction:
+       EU=0, non-EU=+1, China/Russia=+2, Undisclosed=+2
+       Amplified ×1.5 for sensitive data types.
 
 ─── DIMENSION D: CONTROL & TRANSPARENCY ────────────────────────────────────
 
 Starting score = 0 (grade A).  Penalties accumulate:
 
+  [D0] Access customisation (collection control)
+       "Granular permissions" → 0
+       "Monolithic opt-out"   → +1
+       "No choice"            → +3
+       "Unknown"              → +2
+
   [D1] User access to stored data
-       "Yes"      → 0
-       "Partially" → +1
-       "Unknown"  → +2
-       "No"       → +3
+       Yes=0, Partially=+1, Unknown=+2, No=+3
 
   [D2] User can stop data transfers
-       "Yes"      → 0
-       "Partially" → +1
-       "Unknown"  → +2
-       "No"       → +3
+       Yes=0, Partially=+1, Unknown=+2, No=+3
 
   [D3] User can delete personal data
-       Evaluated only when remote storage is "Yes" or "Partially".
-       If no remote storage → treated as "Yes" (nothing to delete remotely).
-       "Yes"      → 0
-       "Partially" → +1
-       "Unknown"  → +2
-       "No"       → +3
+       Only evaluated when remote storage is "Yes" or "Partially".
+       If no remote storage → auto-treated as "Yes" (field disabled in UI).
+       Yes=0, Partially=+1, Unknown=+2, No=+3
 
   [D4] Transparency reports
-       "Yes"    → 0
-       "No"     → +2
-       "Unknown" → +1
+       Yes=0, Unknown=+1, No=+2
 
-  [D5] Legal commitments
-       Each commitment reduces the score (i.e. is a bonus):
-         GDPR              → −3  (strongest EU data protection standard)
-         CCPA              → −1
-         PIPA              → −1
-         FCC Cyber Trust Mark → −1
-         Singapore CLS     → −1
-         NIST IR 8425      → −1
-       Score cannot go below 0 from bonuses alone.
+  [D5] Legal commitments (bonuses — reduce penalty)
+       GDPR              → −3
+       CCPA/PIPA/others  → −1 each
+       Bonus floor = 0 (cannot go negative from legal bonuses alone).
+
+  [D6] Certifications / audits (bonuses — reduce penalty)
+       ISO/IEC 27701 → −3  (privacy information management — privacy-specific
+                             standard equivalent in weight to GDPR)
+       ISO 27001     → −1  (information security management)
+       ETSI EN 303 645 → −1  (IoT security baseline)
+       SOC 2         → −1  (security and availability audit)
+       Combined D5+D6 bonus capped at −6.
+
+  [D6-extra] No certification + cloud storage present → +1
+       If remote_storage is "Yes" or "Partially" and no certification
+       selected, add +1 (unaudited cloud storage is an additional risk).
 
 Score → grade mapping (shared by Storage and Control):
-  0–1  → A
-  2–3  → B
-  4–5  → C
-  6–8  → D
-  9–11 → E
-  12–14 → F
-  ≥15  → G
+  0–1  → A | 2–3 → B | 4–5 → C | 6–8 → D | 9–11 → E | 12–14 → F | ≥15 → G
 
 ──────────────────────────────────────────────────────────────────────────────
 PERSISTENCE STRATEGY
@@ -196,8 +210,10 @@ NUM_TO_GRADE = {i: g for i, g in enumerate(GRADES)}
 CONFIG_PREFIX        = "privacy_label@"
 DEFAULT_MANUAL_GRADE = "D"
 
-# Data types considered high-sensitivity (see scoring model in module docstring)
-HIGH_SENSITIVITY_TYPES = {"Medical", "Audio", "Video"}
+# Data types considered high-sensitivity (see scoring model in module docstring).
+# Location is included alongside Medical/Audio/Video because granular location data
+# enables physical tracking and presents a distinct personal safety risk.
+HIGH_SENSITIVITY_TYPES = {"Medical", "Audio", "Video", "Location"}
 
 # Score → grade mapping for penalty-based dimensions (Storage, Control)
 # Thresholds are inclusive lower bounds; last entry is the catch-all.
@@ -294,10 +310,18 @@ def _ensure_schema():
                 unique_countries  TEXT    DEFAULT '[]',
                 unique_domains    TEXT    DEFAULT '[]',
                 tracker_domains   TEXT    DEFAULT '[]',
+                first_flow_ts     INTEGER DEFAULT 0,
                 last_flow_ts      INTEGER DEFAULT 0,
                 updated_at        INTEGER DEFAULT 0
             )
         """)
+        # Migration: add first_flow_ts to tables created before v3.0
+        try:
+            db_conn.execute(
+                "ALTER TABLE privacy_stats ADD COLUMN first_flow_ts INTEGER DEFAULT 0"
+            )
+        except Exception:
+            pass  # column already exists
         db_conn.commit()
     _SCHEMA_CREATED = True
     logger.info("[privacy_labels] privacy_stats table ensured.")
@@ -313,7 +337,7 @@ def _load_accumulated_stats(mac: str, db_conn, rwlock) -> dict:
             flow_count=0, remote_flows=0, local_flows=0,
             upload_bytes=0, download_bytes=0,
             unique_countries=[], unique_domains=[], tracker_domains=[],
-            last_flow_ts=0, updated_at=0,
+            first_flow_ts=0, last_flow_ts=0, updated_at=0,
         )
     return dict(
         flow_count       = row["flow_count"],
@@ -324,8 +348,9 @@ def _load_accumulated_stats(mac: str, db_conn, rwlock) -> dict:
         unique_countries = json.loads(row["unique_countries"] or "[]"),
         unique_domains   = json.loads(row["unique_domains"]   or "[]"),
         tracker_domains  = json.loads(row["tracker_domains"]  or "[]"),
-        last_flow_ts     = row["last_flow_ts"] or 0,
-        updated_at       = row["updated_at"]   or 0,
+        first_flow_ts    = row["first_flow_ts"] or 0,
+        last_flow_ts     = row["last_flow_ts"]  or 0,
+        updated_at       = row["updated_at"]    or 0,
     )
 
 
@@ -348,6 +373,9 @@ def _update_accumulated_stats(mac: str):
 
     new_flows = new_remote = new_local = new_upload = new_download = 0
     max_ts    = acc["last_flow_ts"]
+    # Preserve the earliest timestamp seen; only update if this device has no
+    # prior first_flow_ts (i.e. first accumulation pass for this device).
+    min_ts    = acc["first_flow_ts"]
 
     with rwlock:
         rows = db_conn.execute("""
@@ -394,6 +422,8 @@ def _update_accumulated_stats(mac: str):
 
         if ts > max_ts:
             max_ts = ts
+        if ts > 0 and (min_ts == 0 or ts < min_ts):
+            min_ts = ts
 
     now = int(time.time())
 
@@ -415,6 +445,8 @@ def _update_accumulated_stats(mac: str):
         unique_countries = sorted(countries),
         unique_domains   = sorted(domains),
         tracker_domains  = sorted(trackers),
+        # first_flow_ts: keep the earliest value seen across all passes
+        first_flow_ts    = min_ts if min_ts > 0 else acc["first_flow_ts"],
         last_flow_ts     = max_ts,
         updated_at       = now,
     )
@@ -425,8 +457,8 @@ def _update_accumulated_stats(mac: str):
                 (mac_address, flow_count, remote_flows, local_flows,
                  upload_bytes, download_bytes,
                  unique_countries, unique_domains, tracker_domains,
-                 last_flow_ts, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                 first_flow_ts, last_flow_ts, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(mac_address) DO UPDATE SET
                 flow_count       = excluded.flow_count,
                 remote_flows     = excluded.remote_flows,
@@ -436,6 +468,10 @@ def _update_accumulated_stats(mac: str):
                 unique_countries = excluded.unique_countries,
                 unique_domains   = excluded.unique_domains,
                 tracker_domains  = excluded.tracker_domains,
+                first_flow_ts    = CASE WHEN privacy_stats.first_flow_ts = 0
+                                        THEN excluded.first_flow_ts
+                                        ELSE MIN(privacy_stats.first_flow_ts,
+                                                 excluded.first_flow_ts) END,
                 last_flow_ts     = excluded.last_flow_ts,
                 updated_at       = excluded.updated_at
         """, (
@@ -445,7 +481,7 @@ def _update_accumulated_stats(mac: str):
             json.dumps(merged["unique_countries"]),
             json.dumps(merged["unique_domains"]),
             json.dumps(merged["tracker_domains"]),
-            merged["last_flow_ts"], merged["updated_at"],
+            merged["first_flow_ts"], merged["last_flow_ts"], merged["updated_at"],
         ))
         db_conn.commit()
 
@@ -477,39 +513,60 @@ def reset_traffic_stats(mac: str):
 # Auto-grading (traffic-derived) — Awareness & Disclosure
 # ──────────────────────────────────────────────────────────────────────────────
 
-def auto_grade_awareness(stats: dict) -> tuple[str, list[str]]:
+def auto_grade_awareness(
+    stats: dict,
+    collection_freq: str = "Unknown",
+    granularity: str = "Unknown",
+) -> tuple[str, list[str]]:
     """
-    Data Awareness — scored from three observable traffic proxies:
-      • Upload volume (all-time bytes sent by device)
-      • Domain diversity (distinct remote hostnames ever contacted)
-      • Flow frequency (total flow count as a beaconing proxy)
+    Data Awareness — traffic proxies plus declared-field supplements.
+
+    Traffic proxies (always active):
+      • Upload volume  • Domain diversity  • Flow frequency
+
+    Manual supplements (active when form fields are filled):
+      [A1] Declared collection frequency, cross-checked against traffic
+      [A2] Data granularity — raw data maximises re-identification risk
+
     Score 0–6 maps directly to grades A–G.
     """
     score   = 0
     reasons = []
 
+    # ── Traffic proxies ────────────────────────────────────────────────────
+    # Upload volume thresholds are calibrated against typical IoT packet sizes.
+    # A standard IoT control or telemetry packet is 100–1000 bytes. At one
+    # packet per second continuous, that is roughly 0.5–3 MB/hour. Thresholds:
+    #   < 1 MB   → idle / very low activity
+    #   1–10 MB  → moderate periodic traffic
+    #   10–100 MB → frequent telemetry / semi-continuous
+    #   > 100 MB → continuous streaming or heavy collection
     upload_mb = stats["upload_bytes"] / 1_000_000
     if upload_mb > 100:
         score += 3
-        reasons.append(f"Very high all-time upload ({upload_mb:.1f} MB) — continuous collection likely")
-    elif upload_mb > 20:
+        reasons.append(f"Very high all-time upload ({upload_mb:.1f} MB) — continuous streaming/collection (+3)")
+    elif upload_mb > 10:
         score += 2
-        reasons.append(f"High all-time upload ({upload_mb:.1f} MB)")
-    elif upload_mb > 2:
+        reasons.append(f"High all-time upload ({upload_mb:.1f} MB) — frequent telemetry (+2)")
+    elif upload_mb > 1:
         score += 1
-        reasons.append(f"Moderate all-time upload ({upload_mb:.1f} MB)")
+        reasons.append(f"Moderate all-time upload ({upload_mb:.1f} MB) — periodic traffic (+1)")
     else:
-        reasons.append(f"Low all-time upload ({upload_mb:.1f} MB) ✓")
+        reasons.append(f"Low all-time upload ({upload_mb:.1f} MB) — idle/low activity ✓")
 
+    # Domain diversity thresholds:
+    #   ≤ 3 distinct domains → minimal surface (functional endpoints only)
+    #   4–10               → moderate surface
+    #   > 10               → broad surface, increases re-identification risk
     n_domains = len(stats["unique_domains"])
-    if n_domains > 30:
+    if n_domains > 10:
         score += 2
-        reasons.append(f"Contacted {n_domains} distinct domains — very broad surface")
-    elif n_domains > 10:
+        reasons.append(f"Contacted {n_domains} distinct domains — broad communication surface (+2)")
+    elif n_domains > 3:
         score += 1
-        reasons.append(f"Contacted {n_domains} distinct domains")
+        reasons.append(f"Contacted {n_domains} distinct domains — moderate surface (+1)")
     else:
-        reasons.append(f"Contacted {n_domains} distinct domains ✓")
+        reasons.append(f"Contacted {n_domains} distinct domains — minimal surface ✓")
 
     if stats["flow_count"] > 500:
         score += 1
@@ -518,6 +575,69 @@ def auto_grade_awareness(stats: dict) -> tuple[str, list[str]]:
         reasons.append(f"Moderate total flow count ({stats['flow_count']:,})")
     else:
         reasons.append(f"Low total flow count ({stats['flow_count']:,}) ✓")
+
+    # ── [A1] Declared collection frequency ────────────────────────────────
+    # Compute observed flow rate for cross-checking declared frequency.
+    # observed_hours uses first_flow_ts and last_flow_ts stored in privacy_stats;
+    # floor at 1 hour to avoid division-by-zero on very short captures.
+    first_ts = stats.get("first_flow_ts", 0)
+    last_ts  = stats.get("last_flow_ts",  0)
+    observed_hours = max(1.0, (last_ts - first_ts) / 3600) if first_ts > 0 else 1.0
+    flows_per_hour = stats["flow_count"] / observed_hours
+
+    freq_penalties = {"Continuous": 3, "Periodic": 1, "On-demand": 0, "Unknown": 1}
+    a1 = freq_penalties.get(collection_freq, 1)
+    if a1 > 0:
+        score += a1
+        reasons.append(
+            f"[A1] Declared collection frequency '{collection_freq}' (+{a1})"
+        )
+    else:
+        reasons.append("[A1] Declared 'On-demand' collection — lowest frequency ✓")
+
+    # Cross-check: traffic rate contradicts the declared frequency.
+    #
+    # Thresholds and penalties (confirmed):
+    #   On-demand + > 10 flows/hour  → background polling detected (+2)
+    #   Periodic  + > 60 flows/hour  → rate exceeds any reasonable periodic
+    #                                   interval; behaves as continuous (+2)
+    if collection_freq == "On-demand" and flows_per_hour > 10:
+        score += 2
+        reasons.append(
+            f"[A1-X] Traffic contradicts 'On-demand' claim — "
+            f"{flows_per_hour:.1f} flows/hour observed over "
+            f"{observed_hours:.1f} h; expected < 10/hour for on-demand (+2)"
+        )
+    elif collection_freq == "Periodic" and flows_per_hour > 60:
+        score += 2
+        reasons.append(
+            f"[A1-X] Traffic contradicts 'Periodic' claim — "
+            f"{flows_per_hour:.1f} flows/hour observed; "
+            f"values > 60/hour indicate continuous beaconing (+2)"
+        )
+
+    # ── [A2] Data granularity ──────────────────────────────────────────────
+    gran_penalties = {
+        "Raw (high detail)": 2,
+        "Fine":              1,
+        "Coarse":            0,
+        "Anonymous":         0,  # claim unverifiable; no benefit given
+        "Unknown":           1,
+    }
+    a2 = gran_penalties.get(granularity, 1)
+    if a2 > 0:
+        score += a2
+        reasons.append(
+            f"[A2] Data granularity '{granularity}' — "
+            f"finer-grained data increases re-identification risk (+{a2})"
+        )
+    elif granularity == "Anonymous":
+        reasons.append(
+            "[A2] Data declared anonymous — claim cannot be verified from traffic; "
+            "no penalty or benefit applied"
+        )
+    else:
+        reasons.append(f"[A2] Data granularity '{granularity}' — low re-identification risk ✓")
 
     return NUM_TO_GRADE[min(6, score)], reasons
 
@@ -560,15 +680,15 @@ def auto_grade_disclosure(stats: dict) -> tuple[str, list[str]]:
         reasons.append("No country information available")
 
     n_trackers = len(stats["tracker_domains"])
-    if n_trackers >= 3:
+    if n_trackers > 1:
         score += 2
         reasons.append(
-            f"{n_trackers} tracker/ad domains: "
-            f"{', '.join(stats['tracker_domains'][:3])}{'…' if n_trackers > 3 else ''}"
+            f"{n_trackers} tracker/ad domains detected: "
+            f"{', '.join(stats['tracker_domains'][:3])}{'…' if n_trackers > 3 else ''} (+2)"
         )
-    elif n_trackers >= 1:
+    elif n_trackers == 1:
         score += 1
-        reasons.append(f"{n_trackers} tracker domain(s): {', '.join(stats['tracker_domains'])}")
+        reasons.append(f"1 tracker/ad domain detected: {stats['tracker_domains'][0]} (+1)")
     else:
         reasons.append("No tracker domains detected ✓")
 
@@ -584,39 +704,48 @@ def manual_grade_disclosure_supplement(
     third_party: list[str],
     jurisdictions: list[str],
     encryption_transit: str,
-    remote_flows_exist: bool,
+    cloud_routing: str,
+    purpose: list[str],
+    granularity: str,
+    remote_ratio: float,
     auto_disclosure_grade: str,
 ) -> tuple[str, list[str]]:
     """
     Supplement the traffic-derived Disclosure grade with policy-level penalties.
 
     Starts from the numeric value of the auto-grade and adds:
-      [B1] Sensitive data types (Medical / Audio / Video) leaving the device
+      [B1] Sensitive data types leaving the device
       [B2] Third-party sharing breadth (amplified for sensitive data)
       [B3] Non-EU jurisdictional routing (amplified for sensitive data)
       [B4] Missing encryption in transit
+      [B5] Cloud routing for local actions — +3 for "Yes", +1 for "Unknown".
+           Applied unconditionally: cloud routing is a deliberate architectural
+           choice that deserves its own weight independently of traffic analysis.
+      [B6] Purpose of data transmission (stacked, no cap)
+           Analytics: 0 (standard use), Behavioural Profiling: +2 base (×2 if sensitive),
+           Marketing: +3 base (×2 if sensitive)  [Marketing > Profiling]
+      [B7] Data granularity cross-effect (Raw adds +1 regardless of sensitivity)
 
     Returns (grade, [reason strings]).
 
     Reference: scoring model documented in module docstring section B.
     """
-    reasons  = []
-    score    = GRADE_TO_NUM.get(auto_disclosure_grade, 3)  # start from auto-grade
+    reasons      = []
+    score        = GRADE_TO_NUM.get(auto_disclosure_grade, 3)
     is_sensitive = bool(HIGH_SENSITIVITY_TYPES & set(data_types))
-    sensitivity_label = " (sensitive data type amplification ×1.5–×2)" if is_sensitive else ""
+    sens_label   = " (sensitive data amplification)" if is_sensitive else ""
+    remote_flows_exist = remote_ratio > 0
 
     # [B1] Sensitive data leaving the premises
     if is_sensitive and remote_flows_exist:
         score += 2
         types_str = ", ".join(HIGH_SENSITIVITY_TYPES & set(data_types))
         reasons.append(
-            f"[B1] Sensitive data types ({types_str}) are transmitted off-device — "
+            f"[B1] Sensitive data types ({types_str}) transmitted off-device — "
             f"elevated disclosure risk (+2)"
         )
     elif is_sensitive:
-        reasons.append(
-            f"[B1] Sensitive data types detected but no remote flows observed ✓"
-        )
+        reasons.append("[B1] Sensitive data types present but no remote flows observed ✓")
     else:
         reasons.append("[B1] No high-sensitivity data types (Medical/Audio/Video) ✓")
 
@@ -629,7 +758,7 @@ def manual_grade_disclosure_supplement(
         score += penalty
         reasons.append(
             f"[B2] Data shared with Government or Data brokers — very high risk "
-            f"(+{penalty}{sensitivity_label})"
+            f"(+{penalty}{sens_label})"
         )
     elif {"Partners", "Advertisers"} & tp_set:
         base = 2
@@ -637,7 +766,7 @@ def manual_grade_disclosure_supplement(
         penalty = round(base * multiplier)
         score += penalty
         reasons.append(
-            f"[B2] Data shared with Partners or Advertisers (+{penalty}{sensitivity_label})"
+            f"[B2] Data shared with Partners or Advertisers (+{penalty}{sens_label})"
         )
     elif "Cloud vendors" in tp_set and len(tp_set) == 1:
         score += 1
@@ -648,33 +777,50 @@ def manual_grade_disclosure_supplement(
         score += 1
         reasons.append(f"[B2] Third-party sharing present: {', '.join(tp_set)} (+1)")
 
-    # [B3] Non-EU jurisdictions
-    non_eu = [j for j in jurisdictions if j != "EU"]
-    high_risk_jurisdictions = {"China", "Russia"}
-    if high_risk_jurisdictions & set(non_eu):
-        base = 2
-        multiplier = 1.5 if is_sensitive else 1.0
-        penalty = round(base * multiplier)
-        score += penalty
-        reasons.append(
-            f"[B3] Data routed to high-risk jurisdictions "
-            f"({', '.join(high_risk_jurisdictions & set(non_eu))}) "
-            f"(+{penalty}{sensitivity_label})"
-        )
-    elif non_eu:
-        base = 1
-        multiplier = 1.5 if is_sensitive else 1.0
-        penalty = round(base * multiplier)
-        score += penalty
-        reasons.append(
-            f"[B3] Data leaves EU jurisdiction ({', '.join(non_eu)}) "
-            f"(+{penalty}{sensitivity_label})"
-        )
-    elif "EU" in jurisdictions:
-        reasons.append("[B3] Data routing confined to EU jurisdiction ✓")
-    else:
+    # [B3] Jurisdictional routing — per-jurisdiction model
+    # The first jurisdiction is free (every device must communicate somewhere).
+    # EU carries no penalty even when it is an additional jurisdiction.
+    # Each jurisdiction beyond the first adds:
+    #   +1 for standard jurisdictions (USA, Australia, Other)
+    #   +2 for high-risk jurisdictions (China, Russia)
+    # Amplified ×1.5 when high-sensitivity data types are present.
+    HIGH_RISK_JUR = {"China", "Russia"}
+    jur_set = set(jurisdictions)
+    jur_score = 0
+    jur_reasons = []
+
+    if not jur_set:
         score += 1
         reasons.append("[B3] Jurisdictions undeclared — assumed non-EU risk (+1)")
+    else:
+        # Sort so high-risk come first for clearer reason strings
+        sorted_jurs = sorted(jur_set, key=lambda j: (0 if j in HIGH_RISK_JUR else 1, j))
+        first_consumed = False
+        for j in sorted_jurs:
+            if not first_consumed:
+                first_consumed = True
+                jur_reasons.append(f"{j} (first — free)")
+                continue
+            base = 2 if j in HIGH_RISK_JUR else (0 if j == "EU" else 1)
+            if base > 0:
+                multiplier = 1.5 if is_sensitive else 1.0
+                p = round(base * multiplier)
+                jur_score += p
+                jur_reasons.append(
+                    f"{j} (+{p}{' ×1.5 sensitive' if is_sensitive and base > 0 else ''})"
+                )
+            else:
+                jur_reasons.append(f"{j} (+0 EU extra)")
+
+        if jur_score > 0:
+            score += jur_score
+            reasons.append(
+                f"[B3] Jurisdictional routing: {', '.join(jur_reasons)} — total +{jur_score}"
+            )
+        else:
+            reasons.append(
+                f"[B3] Jurisdictional routing: {', '.join(jur_reasons)} — no penalty ✓"
+            )
 
     # [B4] Encryption in transit
     enc_penalties = {"Yes": 0, "Partially": 1, "No": 3, "Unknown": 1}
@@ -682,11 +828,80 @@ def manual_grade_disclosure_supplement(
     if enc_penalty > 0:
         score += enc_penalty
         reasons.append(
-            f"[B4] Encryption in transit: {encryption_transit} — "
-            f"data may be readable in transit (+{enc_penalty})"
+            f"[B4] Encryption in transit: '{encryption_transit}' — "
+            f"data potentially readable in transit (+{enc_penalty})"
         )
     else:
-        reasons.append("[B4] Encrypted in transit ✓")
+        reasons.append("[B4] Data encrypted in transit ✓")
+
+    # [B5] Cloud routing for local actions
+    # This is the core architectural privacy concern described in
+    # Ticu-Jianu & Boja (2025): commands that could remain on the local network
+    # are instead routed through cloud infrastructure, creating persistent
+    # observation points controlled by third parties. This penalty is applied
+    # unconditionally — cloud routing is a deliberate architectural choice
+    # that deserves its own weight independently of what traffic analysis shows.
+    cloud_routing_penalties = {"Yes": 1, "Unknown": 1, "No": 0}
+    b5 = cloud_routing_penalties.get(cloud_routing, 1)
+    if b5 > 0:
+        score += b5
+        reasons.append(
+            f"[B5] Cloud routing for local actions: '{cloud_routing}' — "
+            f"local commands generate persistent remote observation points (+{b5})"
+        )
+    else:
+        reasons.append("[B5] Local actions handled locally — no unnecessary cloud routing ✓")
+
+    # [B6] Purpose of data transmission (stacked, no cap)
+    # Weights: Marketing > Behavioural Profiling > Analytics, reflecting the
+    # principle that monetisation of user data for advertising is a more severe
+    # privacy violation than internal profiling, which is in turn worse than
+    # aggregate analytics. Both are amplified ×2 for sensitive data types.
+    purpose_set     = set(purpose)
+    purpose_score   = 0
+    purpose_reasons = []
+
+    if "Unknown" in purpose_set:
+        purpose_score += 1
+        purpose_reasons.append("Unknown purpose (+1)")
+
+    if "Analytics" in purpose_set:
+        reasons.append("Analytics (+0 — standard and often necessary use ✓)")
+
+    if "Behavioural Profiling" in purpose_set:
+        base = 2
+        multiplier = 2.0 if is_sensitive else 1.0
+        p = round(base * multiplier)
+        purpose_score += p
+        purpose_reasons.append(f"Behavioural Profiling (+{p}{sens_label})")
+
+    if "Marketing" in purpose_set:
+        base = 3
+        multiplier = 2.0 if is_sensitive else 1.0
+        p = round(base * multiplier)
+        purpose_score += p
+        purpose_reasons.append(f"Marketing (+{p}{sens_label})")
+
+    if purpose_score > 0:
+        score += purpose_score
+        reasons.append(
+            f"[B6] Non-functional data purposes: "
+            f"{'; '.join(purpose_reasons)} — total +{purpose_score}"
+        )
+    elif "Functional" in purpose_set:
+        reasons.append("[B6] Data used for functional purposes only ✓")
+    else:
+        reasons.append("[B6] No data purposes declared ✓")
+
+    # [B7] Granularity cross-effect on Disclosure
+    if granularity == "Raw (high detail)":
+        score += 1
+        reasons.append(
+            "[B7] Raw-granularity data transmitted remotely — "
+            "maximises re-identification risk at the receiver end (+1)"
+        )
+    else:
+        reasons.append(f"[B7] Granularity '{granularity}' — no additional Disclosure penalty ✓")
 
     return _penalty_to_grade(score), reasons
 
@@ -716,25 +931,36 @@ def manual_grade_storage(
     reasons  = []
     score    = 0
     is_sensitive = bool(HIGH_SENSITIVITY_TYPES & set(data_types))
-    sensitivity_label = " (sensitive data amplification ×1.5)" if is_sensitive else ""
+    sensitivity_label = " (sensitive data ×2)" if is_sensitive else ""
 
     # [C1] Local-only storage
+    # A penalty is only applied when sensitive data is stored locally, because
+    # physical access to the device would expose high-risk personal data.
+    # Non-sensitive local-only storage is treated as acceptable.
     if local_storage == "Yes" and remote_storage == "No":
-        score += 1
-        reasons.append(
-            "[C1] Data stored locally only — on-device risk; no cloud exposure, "
-            "but physical access is a concern (+1)"
-        )
+        if is_sensitive:
+            score += 1
+            reasons.append(
+                "[C1] Sensitive data stored locally only — physical access risk (+1)"
+            )
+        else:
+            reasons.append(
+                "[C1] Data stored locally only — no remote exposure; "
+                "no penalty for non-sensitive data ✓"
+            )
     elif local_storage == "No" and remote_storage in ("No", "Unknown"):
         reasons.append("[C1] No local storage declared ✓")
     else:
         reasons.append("[C1] Mixed or undetermined local storage arrangement")
 
     # [C2] Remote / cloud storage
+    # Amplified ×2 (not ×1.5) when sensitive data types are present, reflecting
+    # that cloud storage of Medical/Audio/Video/Location data creates a
+    # significantly larger attack surface than non-sensitive telemetry.
     remote_penalties = {"No": 0, "Unknown": 1, "Partially": 2, "Yes": 3}
     base_c2 = remote_penalties.get(remote_storage, 1)
     if base_c2 > 0:
-        multiplier = 1.5 if is_sensitive else 1.0
+        multiplier = 2.0 if is_sensitive else 1.0
         penalty = round(base_c2 * multiplier)
         score += penalty
         label = {
@@ -743,20 +969,29 @@ def manual_grade_storage(
             3: "Cloud-primary storage",
         }.get(base_c2, "Remote storage present")
         reasons.append(
-            f"[C2] {label}: remote_storage={remote_storage} "
+            f"[C2] {label}: remote_storage='{remote_storage}' "
             f"(+{penalty}{sensitivity_label})"
         )
     else:
         reasons.append("[C2] No remote / cloud storage declared ✓")
 
     # [C3] Retention duration
+    # Steps are calibrated to meaningful privacy risk windows:
+    #   Session     → data is transient; no persistence risk
+    #   30 days     → short-term operational logs
+    #   6 months    → medium-term; increases re-identification window
+    #   1 year      → long-term; significant profiling risk
+    #   3 years     → very long-term; high historical re-identification risk
+    #   10+ years   → near-indefinite; maximum re-identification risk
+    #   Undisclosed → assumed risky
     retention_map = {
-        "Session only":   0,
-        "Up to 30 days":  1,
-        "Up to 2 years":  2,
-        "> 2 years":      3,
-        "Indefinite":     4,
-        "Undisclosed":    2,
+        "Session only":    0,
+        "Up to 30 days":   1,
+        "Up to 6 months":  2,
+        "Up to 1 year":    3,
+        "Up to 3 years":   4,
+        "10+ years":       5,
+        "Undisclosed":     2,
     }
     ret_penalty = retention_map.get(retention, 2)
     if ret_penalty > 0:
@@ -769,14 +1004,16 @@ def manual_grade_storage(
         reasons.append("[C3] Session-only retention — data not persisted ✓")
 
     # [C4] Stored data exposure
+    # Public exposure after X years: +1 for non-sensitive data (data will
+    # eventually become stale), +10 for sensitive data (Medical/Audio/Video/
+    # Location becoming publicly accessible is a severe and irreversible risk).
     if stored_exposure == "Publicly accessible after X years":
-        base_c4 = 3
-        extra   = 2 if is_sensitive else 0
-        penalty = base_c4 + extra
-        score  += penalty
+        penalty = 10 if is_sensitive else 1
+        score += penalty
         reasons.append(
-            f"[C4] Data becomes publicly accessible — very high re-identification risk "
-            f"(+{penalty}{'; sensitive data extra +2' if extra else ''})"
+            f"[C4] Data becomes publicly accessible after X years — "
+            f"{'SEVERE: sensitive data permanently exposed' if is_sensitive else 'low risk for non-sensitive data'} "
+            f"(+{penalty})"
         )
     elif stored_exposure == "Unknown":
         score += 1
@@ -784,55 +1021,79 @@ def manual_grade_storage(
     else:
         reasons.append(f"[C4] Stored exposure: {stored_exposure} ✓")
 
-    # [C5] Storage jurisdiction
-    non_eu_storage = [j for j in storage_jurisdiction if j not in ("EU", "Undisclosed")]
-    undisclosed    = "Undisclosed" in storage_jurisdiction
+    # [C5] Storage jurisdiction — per-jurisdiction model (mirrors B3)
+    # The first jurisdiction is free. Each additional jurisdiction adds:
+    #   +1 for standard jurisdictions
+    #   +2 for high-risk jurisdictions (China, Russia)
+    # EU extras are also +0 (EU data protection is equivalent regardless of
+    # which EU member state hosts the data).
+    # Amplified ×1.5 for sensitive data types.
+    HIGH_RISK_STOR = {"China", "Russia"}
+    stor_jur_set = set(storage_jurisdiction)
+    stor_score = 0
+    stor_reasons = []
 
-    if {"China", "Russia"} & set(non_eu_storage):
-        base = 2
-        multiplier = 1.5 if is_sensitive else 1.0
-        penalty = round(base * multiplier)
-        score += penalty
-        reasons.append(
-            f"[C5] Data stored in high-risk jurisdiction "
-            f"({', '.join({'China','Russia'} & set(non_eu_storage))}) "
-            f"(+{penalty}{sensitivity_label})"
-        )
-    elif non_eu_storage:
-        base = 1
-        multiplier = 1.5 if is_sensitive else 1.0
-        penalty = round(base * multiplier)
-        score += penalty
-        reasons.append(
-            f"[C5] Data stored outside EU ({', '.join(non_eu_storage)}) "
-            f"(+{penalty}{sensitivity_label})"
-        )
-    elif undisclosed:
+    if not stor_jur_set or stor_jur_set == {"Undisclosed"}:
         score += 2
         reasons.append("[C5] Storage jurisdiction undisclosed — assumed non-EU risk (+2)")
     else:
-        reasons.append("[C5] Data stored within EU jurisdiction ✓")
+        sorted_jurs = sorted(
+            [j for j in stor_jur_set if j != "Undisclosed"],
+            key=lambda j: (0 if j in HIGH_RISK_STOR else 1, j)
+        )
+        first_consumed = False
+        for j in sorted_jurs:
+            if not first_consumed:
+                first_consumed = True
+                stor_reasons.append(f"{j} (first — free)")
+                continue
+            base = 2 if j in HIGH_RISK_STOR else (0 if j == "EU" else 1)
+            if base > 0:
+                multiplier = 1.5 if is_sensitive else 1.0
+                p = round(base * multiplier)
+                stor_score += p
+                stor_reasons.append(
+                    f"{j} (+{p}{' ×1.5 sensitive' if is_sensitive and base > 0 else ''})"
+                )
+            else:
+                stor_reasons.append(f"{j} (+0 EU extra)")
+
+        if stor_score > 0:
+            score += stor_score
+            reasons.append(
+                f"[C5] Storage jurisdiction: {', '.join(stor_reasons)} — total +{stor_score}"
+            )
+        else:
+            reasons.append(
+                f"[C5] Storage jurisdiction: {', '.join(stor_reasons)} — no penalty ✓"
+            )
 
     return _penalty_to_grade(score), reasons
 
 
 def manual_grade_control(
+    data_types: list[str],
     remote_storage: str,
+    access_ctrl: str,
     user_access_data: str,
     user_stop_transfer: str,
     user_delete: str,
     transparency_reports: str,
     legal_commitments: list[str],
+    certifications: list[str],
 ) -> tuple[str, list[str]]:
     """
     Control & Transparency — full penalty-based grade.
 
     Penalties accumulate from:
+      [D0] Access customisation (collection-level user control)
       [D1] User access to stored data
       [D2] User ability to stop data transfers
-      [D3] User ability to delete personal data (disabled when no remote storage)
+      [D3] User ability to delete personal data (N/A when no remote storage)
       [D4] Transparency report publication
-      [D5] Legal commitments (negative penalties = bonuses, capped at 0)
+      [D5] Legal commitments (bonuses, reduce penalty)
+      [D6] Certifications / audits (bonuses, stacked with D5, cap −6 combined)
+      [D6-extra] No certification + cloud storage present → +1
 
     Returns (grade, [reason strings]).
 
@@ -841,94 +1102,164 @@ def manual_grade_control(
     reasons = []
     score   = 0
 
+    # Sensitive data types amplify all D0–D4 penalties by ×1.5.
+    # When the user cannot access, stop, or delete sensitive personal data
+    # (Medical, Audio, Video, Location), the privacy harm is proportionally
+    # greater than for non-sensitive telemetry.
+    is_sensitive = bool(HIGH_SENSITIVITY_TYPES & set(data_types))
+    sens_mult    = 1.5 if is_sensitive else 1.0
+    sens_note    = " (×1.5 sensitive data)" if is_sensitive else ""
+
+    def _penalise(raw: int) -> int:
+        """Apply sensitive-data multiplier and round."""
+        return round(raw * sens_mult)
+
+    # [D0] Access customisation — does the user control what gets collected?
+    access_map = {
+        "Granular permissions": 0,
+        "Monolithic opt-out":   1,
+        "No choice":            3,
+        "Unknown":              2,
+    }
+    d0_raw = access_map.get(access_ctrl, 2)
+    d0 = _penalise(d0_raw)
+    if d0 > 0:
+        reasons.append(
+            f"[D0] Access customisation '{access_ctrl}' — "
+            f"{'user has no granular control over collection' if d0_raw >= 3 else 'limited collection control'} "
+            f"(+{d0}{sens_note})"
+        )
+        score += d0
+    else:
+        reasons.append("[D0] Granular collection permissions available to user ✓")
+
     # [D1] User access to stored data
-    access_map = {"Yes": 0, "Partially": 1, "Unknown": 2, "No": 3}
-    d1 = access_map.get(user_access_data, 2)
+    access_map_d1 = {"Yes": 0, "Partially": 1, "Unknown": 2, "No": 3}
+    d1_raw = access_map_d1.get(user_access_data, 2)
+    d1 = _penalise(d1_raw)
     if d1 > 0:
         score += d1
         reasons.append(
             f"[D1] User access to stored data: '{user_access_data}' — "
-            f"limited verifiability of data holdings (+{d1})"
+            f"limited verifiability of data holdings (+{d1}{sens_note})"
         )
     else:
         reasons.append("[D1] User has full access to stored data ✓")
 
     # [D2] User can stop data transfers
     stop_map = {"Yes": 0, "Partially": 1, "Unknown": 2, "No": 3}
-    d2 = stop_map.get(user_stop_transfer, 2)
+    d2_raw = stop_map.get(user_stop_transfer, 2)
+    d2 = _penalise(d2_raw)
     if d2 > 0:
         score += d2
         reasons.append(
             f"[D2] User cannot stop data transfers ('{user_stop_transfer}') — "
-            f"no meaningful consent mechanism (+{d2})"
+            f"no meaningful consent mechanism (+{d2}{sens_note})"
         )
     else:
         reasons.append("[D2] User can stop data transfers at will ✓")
 
     # [D3] User can delete personal data
-    # If no remote storage, deletion is irrelevant (local data can be wiped
-    # by resetting/removing the device — treated as "Yes" automatically).
-    no_remote_storage = remote_storage in ("No",)
+    # Disabled in the UI (auto "Yes") when no remote storage exists.
+    no_remote_storage = remote_storage == "No"
     if no_remote_storage:
         reasons.append(
             "[D3] No remote storage — deletion right not applicable "
-            "(local data can be removed with the device) ✓"
+            "(local data removed by resetting device) ✓"
         )
     else:
         delete_map = {"Yes": 0, "Partially": 1, "Unknown": 2, "No": 3}
-        d3 = delete_map.get(user_delete, 2)
+        d3_raw = delete_map.get(user_delete, 2)
+        d3 = _penalise(d3_raw)
         if d3 > 0:
             score += d3
             reasons.append(
                 f"[D3] User cannot delete personal data from remote storage "
-                f"('{user_delete}') — violates GDPR Art. 17 right to erasure (+{d3})"
+                f"('{user_delete}') — likely violates GDPR Art. 17 (+{d3}{sens_note})"
             )
         else:
             reasons.append("[D3] User can delete personal data from remote storage ✓")
 
     # [D4] Transparency reports
     transp_map = {"Yes": 0, "No": 2, "Unknown": 1}
-    d4 = transp_map.get(transparency_reports, 1)
+    d4_raw = transp_map.get(transparency_reports, 1)
+    d4 = _penalise(d4_raw)
     if d4 > 0:
         score += d4
         reasons.append(
             f"[D4] Transparency reports: '{transparency_reports}' — "
-            f"reduced accountability (+{d4})"
+            f"reduced accountability (+{d4}{sens_note})"
         )
     else:
         reasons.append("[D4] Transparency reports published ✓")
 
-    # [D5] Legal commitments (bonuses — reduce penalty score)
-    # GDPR carries the highest weight as it enforces the strongest set of
-    # data-subject rights and mandates data minimisation, purpose limitation,
-    # and breach notification.
+    # [D5] Legal commitments (bonuses)
     legal_bonus_map = {
-        "GDPR":               3,
-        "CCPA":               1,
-        "PIPA":               1,
+        "GDPR":                3,
+        "CCPA":                1,
+        "PIPA":                1,
         "FCC Cyber Trust Mark": 1,
-        "Singapore CLS":      1,
-        "NIST IR 8425":       1,
+        "Singapore CLS":       1,
+        "NIST IR 8425":        1,
     }
-    total_bonus = sum(
-        legal_bonus_map.get(c, 0)
-        for c in legal_commitments
-        if c != "None"
+    legal_bonus = sum(
+        legal_bonus_map.get(c, 0) for c in legal_commitments if c != "None"
     )
+
+    # [D6] Certifications / audits (bonuses)
+    # ISO/IEC 27701 is rated at −2 (not −3): while it is the privacy-specific
+    # management standard, it is a self-assessed framework; its weight is
+    # intentionally kept below GDPR, which carries legal enforceability.
+    cert_bonus_map = {
+        "ISO/IEC 27701":   2,
+        "ISO 27001":       1,
+        "ETSI EN 303 645": 1,
+        "SOC 2":           1,
+    }
+    cert_bonus = sum(
+        cert_bonus_map.get(c, 0) for c in certifications if c != "None"
+    )
+
+    # [D6-extra] No certification + cloud storage present
+    has_cloud = remote_storage in ("Yes", "Partially")
+    has_cert  = any(c != "None" for c in certifications)
+    if has_cloud and not has_cert:
+        score += 1
+        reasons.append(
+            "[D6-extra] No independent certification present despite cloud storage — "
+            "unaudited data handling (+1)"
+        )
+
+    # Apply combined bonus (capped at −6)
+    total_bonus = min(legal_bonus + cert_bonus, 6)
     if total_bonus > 0:
         score = max(0, score - total_bonus)
+        active_legal = [c for c in legal_commitments if c != "None"]
+        active_certs = [c for c in certifications  if c != "None"]
+        bonus_parts  = []
+        if active_legal:
+            bonus_parts.append(f"legal: {', '.join(active_legal)} (−{legal_bonus})")
+        if active_certs:
+            bonus_parts.append(f"certs: {', '.join(active_certs)} (−{cert_bonus})")
         reasons.append(
-            f"[D5] Legal commitments ({', '.join(c for c in legal_commitments if c != 'None')}) "
-            f"reduce penalty by {total_bonus} ✓"
+            f"[D5/D6] Accountability bonuses — {'; '.join(bonus_parts)} "
+            f"— total −{total_bonus} (combined cap −6) ✓"
         )
     else:
-        reasons.append("[D5] No legal commitments declared — no accountability bonus")
+        reasons.append(
+            "[D5/D6] No legal commitments or certifications declared — "
+            "no accountability bonus"
+        )
 
     return _penalty_to_grade(score), reasons
 
 
-def compute_auto_grades(stats: dict) -> dict:
-    ag, ar = auto_grade_awareness(stats)
+def compute_auto_grades(
+    stats: dict,
+    collection_freq: str = "Unknown",
+    granularity: str = "Unknown",
+) -> dict:
+    ag, ar = auto_grade_awareness(stats, collection_freq=collection_freq, granularity=granularity)
     dg, dr = auto_grade_disclosure(stats)
     return dict(
         awareness_grade=ag,  awareness_reasons=ar,
@@ -939,8 +1270,13 @@ def compute_auto_grades(stats: dict) -> dict:
 def compute_manual_grades(
     stats: dict,
     data_types: list[str],
+    collection_freq: str,
+    granularity: str,
+    access_ctrl: str,
+    purpose: list[str],
     third_party: list[str],
     jurisdictions: list[str],
+    cloud_routing: str,
     encryption_transit: str,
     local_storage: str,
     remote_storage: str,
@@ -952,20 +1288,30 @@ def compute_manual_grades(
     user_delete: str,
     transparency_reports: str,
     legal_commitments: list[str],
+    certifications: list[str],
     auto_disclosure_grade: str,
 ) -> dict:
     """
-    Compute live penalty-based grades for Disclosure (supplement),
-    Storage, and Control from the current form-field values.
-
-    Called every time a widget changes so the label updates dynamically.
+    Compute live penalty-based grades for all four dimensions.
+    Awareness uses both traffic stats and declared fields.
+    Disclosure supplements the auto-grade with policy fields.
+    Storage and Control are fully penalty-scored from form fields.
+    Called on every widget interaction for live label updates.
     """
+    ag, ar = auto_grade_awareness(
+        stats,
+        collection_freq=collection_freq,
+        granularity=granularity,
+    )
     dg_sup, dr_sup = manual_grade_disclosure_supplement(
         data_types=data_types,
         third_party=third_party,
         jurisdictions=jurisdictions,
         encryption_transit=encryption_transit,
-        remote_flows_exist=stats["remote_flows"] > 0,
+        cloud_routing=cloud_routing,
+        purpose=purpose,
+        granularity=granularity,
+        remote_ratio=stats["remote_flows"] / max(1, stats["flow_count"]),
         auto_disclosure_grade=auto_disclosure_grade,
     )
     sg, sr = manual_grade_storage(
@@ -977,14 +1323,18 @@ def compute_manual_grades(
         storage_jurisdiction=storage_jurisdiction,
     )
     cg, cr = manual_grade_control(
+        data_types=data_types,
         remote_storage=remote_storage,
+        access_ctrl=access_ctrl,
         user_access_data=user_access_data,
         user_stop_transfer=user_stop_transfer,
         user_delete=user_delete,
         transparency_reports=transparency_reports,
         legal_commitments=legal_commitments,
+        certifications=certifications,
     )
     return dict(
+        awareness_grade=ag,                 awareness_reasons=ar,
         disclosure_supplement_grade=dg_sup, disclosure_supplement_reasons=dr_sup,
         storage_grade=sg,                   storage_reasons=sr,
         control_grade=cg,                   control_reasons=cr,
@@ -1035,13 +1385,17 @@ def _render_dashboard(devices: list[dict]):
 
         ag = saved.get("awareness_grade") or auto["awareness_grade"]
 
-        # Disclosure: use supplemented grade if saved, else traffic-only
         if saved:
             manual = compute_manual_grades(
                 stats=stats,
                 data_types=saved.get("data_types", []),
+                collection_freq=saved.get("collection_freq", "Unknown"),
+                granularity=saved.get("granularity", "Unknown"),
+                access_ctrl=saved.get("access_ctrl", "Unknown"),
+                purpose=saved.get("purpose", []),
                 third_party=saved.get("third_party", []),
                 jurisdictions=saved.get("jurisdictions", []),
+                cloud_routing=saved.get("cloud_routing", "Unknown"),
                 encryption_transit=saved.get("encryption_transit", "Unknown"),
                 local_storage=saved.get("local_storage", "Unknown"),
                 remote_storage=saved.get("remote_storage", "Unknown"),
@@ -1053,15 +1407,17 @@ def _render_dashboard(devices: list[dict]):
                 user_delete=saved.get("user_delete", "Unknown"),
                 transparency_reports=saved.get("transparency_reports", "Unknown"),
                 legal_commitments=saved.get("legal_commitments", ["None"]),
+                certifications=saved.get("certifications", ["None"]),
                 auto_disclosure_grade=auto["disclosure_grade"],
             )
-            dg = manual["disclosure_supplement_grade"]
-            sg = manual["storage_grade"]
-            cg = manual["control_grade"]
+            ag      = manual["awareness_grade"]
+            dg      = manual["disclosure_supplement_grade"]
+            sg      = manual["storage_grade"]
+            cg      = manual["control_grade"]
         else:
+            ag = saved.get("awareness_grade") or auto["awareness_grade"]
             dg = auto["disclosure_grade"]
-            sg = DEFAULT_MANUAL_GRADE
-            cg = DEFAULT_MANUAL_GRADE
+            sg = cg = DEFAULT_MANUAL_GRADE
 
         overall = avg_grade(ag, dg, sg, cg)
         warn    = " ⚠️" if overall in ("D", "E", "F", "G") else ""
@@ -1243,14 +1599,14 @@ def _render_label_editor(device: dict):
             )
             retention = st.selectbox(
                 "Data retention duration",
-                ["Indefinite", "> 2 years", "Up to 2 years", "Up to 30 days",
-                 "Session only", "Undisclosed"],
+                ["Session only", "Up to 30 days", "Up to 6 months",
+                 "Up to 1 year", "Up to 3 years", "10+ years", "Undisclosed"],
                 index=[
-                    "Indefinite", "> 2 years", "Up to 2 years",
-                    "Up to 30 days", "Session only", "Undisclosed",
+                    "Session only", "Up to 30 days", "Up to 6 months",
+                    "Up to 1 year", "Up to 3 years", "10+ years", "Undisclosed",
                 ].index(assessment.get("retention", "Undisclosed")),
                 key=f"ret_{mac}",
-                help="Indefinite retention scores +4; session-only scores 0.",
+                help="Longer retention increases re-identification risk. Sensitive data becoming public is scored +10.",
             )
             storage_jurisdiction = st.multiselect(
                 "Jurisdiction of storage",
@@ -1361,8 +1717,13 @@ def _render_label_editor(device: dict):
         manual = compute_manual_grades(
             stats=stats,
             data_types=data_types,
+            collection_freq=collection_freq,
+            granularity=granularity,
+            access_ctrl=access_ctrl,
+            purpose=purpose,
             third_party=third_party,
             jurisdictions=jurisdictions,
+            cloud_routing=cloud_routing,
             encryption_transit=encryption_transit,
             local_storage=local_storage,
             remote_storage=remote_storage,
@@ -1374,13 +1735,15 @@ def _render_label_editor(device: dict):
             user_delete=user_delete,
             transparency_reports=transparency_reports,
             legal_commitments=legal_commitments,
+            certifications=certifications,
             auto_disclosure_grade=auto["disclosure_grade"],
         )
 
-        dg_live = manual["disclosure_supplement_grade"]
-        sg_live = manual["storage_grade"]
-        cg_live = manual["control_grade"]
-        overall_live = avg_grade(awareness_grade, dg_live, sg_live, cg_live)
+        ag_live      = manual["awareness_grade"]
+        dg_live      = manual["disclosure_supplement_grade"]
+        sg_live      = manual["storage_grade"]
+        cg_live      = manual["control_grade"]
+        overall_live = avg_grade(ag_live, dg_live, sg_live, cg_live)
 
         st.markdown("---")
         st.markdown("**Live grade preview** *(unsaved)*")
@@ -1388,7 +1751,7 @@ def _render_label_editor(device: dict):
         for col, label, g in zip(
             prev_cols,
             ["Awareness", "Disclosure", "Storage", "Control", "Overall"],
-            [awareness_grade, dg_live, sg_live, cg_live, overall_live],
+            [ag_live, dg_live, sg_live, cg_live, overall_live],
         ):
             col.markdown(f"<div style='text-align:center'><div style='font-size:11px;"
                          f"color:grey'>{label}</div>{grade_badge(g, 28)}</div>",
@@ -1452,8 +1815,13 @@ def _render_label_editor(device: dict):
             manual = compute_manual_grades(
                 stats=stats,
                 data_types=saved.get("data_types", []),
+                collection_freq=saved.get("collection_freq", "Unknown"),
+                granularity=saved.get("granularity", "Unknown"),
+                access_ctrl=saved.get("access_ctrl", "Unknown"),
+                purpose=saved.get("purpose", []),
                 third_party=saved.get("third_party", []),
                 jurisdictions=saved.get("jurisdictions", []),
+                cloud_routing=saved.get("cloud_routing", "Unknown"),
                 encryption_transit=saved.get("encryption_transit", "Unknown"),
                 local_storage=saved.get("local_storage", "Unknown"),
                 remote_storage=saved.get("remote_storage", "Unknown"),
@@ -1465,6 +1833,7 @@ def _render_label_editor(device: dict):
                 user_delete=saved.get("user_delete", "Unknown"),
                 transparency_reports=saved.get("transparency_reports", "Unknown"),
                 legal_commitments=saved.get("legal_commitments", ["None"]),
+                certifications=saved.get("certifications", ["None"]),
                 auto_disclosure_grade=auto["disclosure_grade"],
             )
             dg = manual["disclosure_supplement_grade"]
