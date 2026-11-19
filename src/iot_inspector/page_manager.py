@@ -10,6 +10,7 @@ import privacy_labels_page
 import settings_page
 import overview_page
 import functools
+import os
 import common
 import logging
 from iot_inspector.background.device_id_api_thread import api_worker_thread
@@ -92,10 +93,15 @@ def initialize_config():
 def start_inspector_once():
     """Initialize the Inspector core only once."""
     with st.spinner("Starting Inspector Core Library..."):
+        # Persist flows to disk (debug_mem_db.db in the CWD) so multi-day
+        # captures and privacy_stats survive restarts. Env still overrides.
+        os.environ.setdefault("USE_IN_MEMORY_DB", "0")
         libinspector.core.start_threads()
         extra_threads = [
             safe_loop.SafeLoopThread(api_worker_thread, name="Device API Thread", sleep_time=15),
-            safe_loop.SafeLoopThread(device_detail_page.label_thread, name="Device Label Thread", sleep_time=15)
+            safe_loop.SafeLoopThread(device_detail_page.label_thread, name="Device Label Thread", sleep_time=15),
+            safe_loop.SafeLoopThread(privacy_labels_page.snapshot_all, name="Privacy Snapshot Thread",
+                                     sleep_time=privacy_labels_page.SNAPSHOT_SECONDS)
         ]
         with libinspector.global_state.global_state_lock:
             libinspector.global_state.custom_packet_callback_func = device_detail_page.save_labeled_activity_packets
