@@ -71,8 +71,71 @@ def countries_to_jurisdictions(countries) -> list[str]:
     return sorted(out)
 
 
+# ponytail: port-based classification; a proprietary protocol on an unlisted port
+# lands in "other". Extend the sets as devices show up.
+TLS_PORTS = {443, 8443, 853, 8883, 8886, 5228, 5223, 993, 995, 465}
+PLAINTEXT_PORTS = {80, 8080, 1883, 21, 23, 25, 110, 143}
+PUBLIC_DNS_IPS = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112",
+                  "208.67.222.222", "208.67.220.220", "94.140.14.14", "94.140.15.15"}
+
+
+def encryption_breakdown(stats: dict) -> dict:
+    """Remote bytes by port class, from stats['port_bytes'] = {'tcp/443': bytes}."""
+    enc = plain = other = 0
+    plain_ports = set()
+    for key, n in stats.get("port_bytes", {}).items():
+        port = int(key.split("/")[1]) if key.split("/")[1].isdigit() else -1
+        if port in TLS_PORTS:
+            enc += n
+        elif port in PLAINTEXT_PORTS:
+            plain += n
+            plain_ports.add(key)
+        else:
+            other += n
+    total = enc + plain + other
+    return dict(enc=enc, plain=plain, other=other, total=total,
+                pct_encrypted=round(100 * enc / total) if total else None,
+                plaintext_ports=sorted(plain_ports))
+
+
+def measured_encryption(stats: dict) -> str:
+    """B4 value suggested by traffic: Yes / Partially / No / Unknown."""
+    e = encryption_breakdown(stats)
+    if not e["total"]:
+        return "Unknown"
+    if e["plain"] == 0 and e["other"] / e["total"] < 0.1:
+        return "Yes"
+    return "No" if e["plain"] / e["total"] > 0.5 else "Partially"
+
+
+def hidden_share(stats: dict) -> float | None:
+    """Fraction of remote IPs never named by DNS/SNI (None if no remote IPs)."""
+    ips = stats.get("remote_ips", {})
+    return len(unnamed_ips(stats)) / len(ips) if ips else None
+
+
+def grade_convergence(snaps: list[dict], key: str = "overall") -> dict:
+    """
+    For one device's snapshots (sorted by ts): when did *key* reach its final
+    value for good?  hours_to_stable is measured from the first snapshot;
+    stable_for_hours says how long it has held since (the evidence margin).
+    """
+    if not snaps:
+        return {}
+    final, t_stable = snaps[-1][key], snaps[-1]["ts"]
+    for s in reversed(snaps):
+        if s[key] != final:
+            break
+        t_stable = s["ts"]
+    return dict(final=final, n_snapshots=len(snaps),
+                changes=sum(a[key] != b[key] for a, b in zip(snaps, snaps[1:])),
+                hours_to_stable=round((t_stable - snaps[0]["ts"]) / 3600, 2),
+                stable_for_hours=round((snaps[-1]["ts"] - t_stable) / 3600, 2))
+
+
 def default_fields(stats: dict) -> dict:
-    """Conservative 'undisclosed' defaults used until an auditor saves fields."""
+    """Conservative 'undisclosed' defaults used until an auditor saves fields.
+    Encryption in transit defaults to what the traffic shows, when it shows anything."""
     return dict(
         data_types=["Network"],
         collection_freq="Unknown",
@@ -82,7 +145,7 @@ def default_fields(stats: dict) -> dict:
         third_party=["Cloud vendors"],
         jurisdictions=countries_to_jurisdictions(stats["unique_countries"]),
         cloud_routing="Yes" if stats["remote_flows"] > 0 else "Unknown",
-        encryption_transit="Unknown",
+        encryption_transit=measured_encryption(stats),
         local_storage="Unknown",
         remote_storage="Unknown",
         retention="Undisclosed",
@@ -134,6 +197,11 @@ def connections_per_hour(stats: dict) -> tuple[float, float]:
 # A · Data Awareness
 # ──────────────────────────────────────────────────────────────────────────
 
+def unnamed_ips(stats: dict) -> list[str]:
+    """Remote IPs for which no DNS/SNI hostname was ever observed."""
+    return sorted(ip for ip, host in stats.get("remote_ips", {}).items() if not host)
+
+
 def score_awareness(stats: dict, f: dict) -> tuple[int, list[str]]:
     score, r = 0, []
 
@@ -142,10 +210,13 @@ def score_awareness(stats: dict, f: dict) -> tuple[int, list[str]]:
     score += p
     r.append(f"Upload volume {mb:.2f} MB (+{p})")
 
-    n = len(stats["unique_domains"])
+    # Devices that skip DNS/SNI (e.g. Tuya) expose no hostnames, so remote IPs
+    # never named count as destinations too, or they would look falsely quiet.
+    nd, nu = len(stats["unique_domains"]), len(unnamed_ips(stats))
+    n = nd + nu
     p = 2 if n > 10 else 1 if n > 3 else 0
     score += p
-    r.append(f"{n} distinct domains contacted (+{p})")
+    r.append(f"{n} distinct destinations contacted ({nd} domains + {nu} unnamed IPs) (+{p})")
 
     p = 1 if stats["flow_count"] > 500 else 0
     score += p
@@ -227,6 +298,12 @@ def score_disclosure_manual(stats: dict, f: dict) -> tuple[int, list[str]]:
     p = {"Yes": 0, "Partially": 1, "No": 10 if sens else 3}.get(enc, 3)
     score += p
     r.append(f"[B4] Encryption in transit '{enc}' (+{p})")
+    m = measured_encryption(stats)
+    if m != "Unknown" and m != enc:
+        e = encryption_breakdown(stats)
+        r.append(f"[B4-X] Declared '{enc}' but traffic measures '{m}' "
+                 f"({e['pct_encrypted']}% of remote bytes on TLS ports"
+                 f"{'; plaintext: ' + ', '.join(e['plaintext_ports']) if e['plaintext_ports'] else ''}) (no penalty)")
 
     p = 0 if f["cloud_routing"] == "No" else 1
     score += p

@@ -70,6 +70,38 @@ class TestRubric(unittest.TestCase):
         self.assertTrue(any("A1-X" in r for r in reasons))
         self.assertEqual(s, 1 + 2)   # >500 connections, contradiction
 
+    def test_unnamed_ips_count_as_destinations(self):
+        tuya = {**STATS, "unique_domains": [],
+                "remote_ips": {"3.64.85.28": "", "52.28.1.1": "", "3.66.1.1": "", "18.1.1.1": "",
+                               "1.2.3.4": "a1.tuyaeu.com"}}
+        s, reasons = ps.score_awareness(tuya, ps.merged_fields(tuya, GOOD))
+        self.assertEqual(ps.unnamed_ips(tuya), ["18.1.1.1", "3.64.85.28", "3.66.1.1", "52.28.1.1"])
+        self.assertIn("4 distinct destinations contacted (0 domains + 4 unnamed IPs) (+1)", reasons)
+        self.assertEqual(s, 1)
+
+    def test_measured_encryption(self):
+        self.assertEqual(ps.measured_encryption(STATS), "Unknown")      # no port data
+        tls = {**STATS, "port_bytes": {"tcp/8886": 900, "tcp/443": 100}}
+        self.assertEqual(ps.measured_encryption(tls), "Yes")
+        mixed = {**STATS, "port_bytes": {"tcp/443": 700, "tcp/80": 300}}
+        self.assertEqual(ps.measured_encryption(mixed), "Partially")
+        self.assertEqual(ps.encryption_breakdown(mixed)["plaintext_ports"], ["tcp/80"])
+        self.assertEqual(ps.measured_encryption({**STATS, "port_bytes": {"tcp/1883": 9, "tcp/443": 1}}), "No")
+        # Measured value is the B4 default; a contradicting declaration is noted, not penalised.
+        self.assertEqual(ps.merged_fields(mixed, {})["encryption_transit"], "Partially")
+        s, r = ps.score_disclosure_manual(mixed, ps.merged_fields(mixed, GOOD))
+        self.assertTrue(any(x.startswith("[B4-X] Declared 'Yes' but traffic measures 'Partially'") for x in r))
+
+    def test_hidden_share(self):
+        self.assertIsNone(ps.hidden_share(STATS))
+        self.assertEqual(ps.hidden_share({**STATS, "remote_ips": {"a": "", "b": "x.com", "c": "", "d": ""}}), 0.75)
+
+    def test_grade_convergence(self):
+        snaps = [dict(ts=h * 3600, overall=g) for h, g in enumerate("DDCDCCCC")]
+        c = ps.grade_convergence(snaps)
+        self.assertEqual((c["final"], c["changes"], c["hours_to_stable"], c["stable_for_hours"]),
+                         ("C", 3, 4.0, 3.0))
+
     def test_override(self):
         g = ps.grade_device(STATS, {**GOOD, "overrides": {"storage": "G"}})
         self.assertEqual(g["computed"]["storage"], "A")
@@ -112,6 +144,48 @@ class TestFlowMerge(unittest.TestCase):
                                    dev, {dev, gw, lan}, 300,
                                    country_of=lambda ip: "Germany", is_tracker=lambda h: False)
         self.assertEqual(out2["flow_count"], 3)
+
+    def test_remote_ips_named_later(self):
+        import privacy_labels_page as plp
+        row = lambda ts, host: dict(timestamp=ts, src_mac_address="aa", dest_mac_address="gw",
+                                    src_ip_address="192.168.1.5", dest_ip_address="3.3.3.3",
+                                    src_port=1, dest_port=8886, protocol="tcp", byte_count=1,
+                                    src_hostname=None, dest_hostname=host)
+        empty = dict(flow_count=0, remote_flows=0, local_flows=0, upload_bytes=0,
+                     download_bytes=0, unique_countries=[], unique_domains=[],
+                     tracker_domains=[], open_flows={}, first_flow_ts=0.0, last_flow_ts=0.0)
+        kw = dict(country_of=lambda ip: "", is_tracker=lambda h: False)
+        out = plp.merge_flow_rows(empty, [row(0, None)], "aa", {"aa", "gw"}, 10, **kw)
+        self.assertEqual(out["remote_ips"], {"3.3.3.3": ""})
+        out = plp.merge_flow_rows(out, [row(20, "m1.tuyaeu.com"), row(30, None)], "aa", {"aa", "gw"}, 40, **kw)
+        self.assertEqual(out["remote_ips"], {"3.3.3.3": "m1.tuyaeu.com"})   # a later name sticks
+        self.assertEqual(out["port_bytes"], {"tcp/8886": 3})
+
+    def test_record_dns_query(self):
+        import sqlite3, threading
+        import scapy.all as sc
+        import libinspector.global_state as gs
+        import privacy_labels_page as plp
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        gs.db_conn_and_lock, gs.host_mac_addr = (conn, threading.Lock()), "ho:st"
+        plp._SCHEMA_CREATED = False
+        q = lambda src, dst: sc.Ether(src=src) / sc.IP(dst=dst) / sc.UDP(dport=53) / sc.DNS(qd=sc.DNSQR(qname="x.com"))
+        for p in (q("nest", "8.8.8.8"), q("nest", "8.8.8.8"), q("nest", "192.168.137.1"),
+                  q("ho:st", "8.8.8.8"),                                   # forwarded copy: ignored
+                  sc.Ether(src="nest") / sc.IP(dst="8.8.8.8") / sc.UDP(sport=53, dport=5000) / sc.DNS(qr=1)):
+            plp.record_dns_query(p)
+        ev = plp.dns_evidence("nest", {"remote_ips": {"8.8.4.4": ""}})
+        self.assertEqual(ev["resolvers"], {"8.8.8.8": 2, "192.168.137.1": 1})
+        self.assertEqual(ev["public"], {"8.8.8.8": 2})
+        self.assertEqual((ev["encrypted_dns"], ev["n_public_resolvers"]), (["8.8.4.4"], 2))
+
+    def test_ptr_provider(self):
+        import privacy_labels_page as plp
+        self.assertEqual(plp.ptr_provider("ec2-3-64-85-28.eu-central-1.compute.amazonaws.com"),
+                         "amazonaws.com")
+        self.assertEqual(plp.ptr_provider("server-1.cache.bbc.co.uk."), "bbc.co.uk")
+        self.assertEqual(plp.ptr_provider("fra16s56-in-f14.1e100.net"), "1e100.net")
 
 
 if __name__ == "__main__":

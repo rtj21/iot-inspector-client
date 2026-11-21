@@ -12,6 +12,7 @@ import overview_page
 import functools
 import os
 import common
+import hotspot_mode
 import logging
 from iot_inspector.background.device_id_api_thread import api_worker_thread
 import libinspector.core
@@ -89,6 +90,12 @@ def initialize_config():
     common.config_set("event_list", [])
 
 
+def _packet_callback(pkt):
+    """libinspector has one callback slot; fan out to both consumers."""
+    device_detail_page.save_labeled_activity_packets(pkt)
+    privacy_labels_page.record_dns_query(pkt)
+
+
 @functools.lru_cache(maxsize=1)
 def start_inspector_once():
     """Initialize the Inspector core only once."""
@@ -96,15 +103,24 @@ def start_inspector_once():
         # Persist flows to disk (debug_mem_db.db in the CWD) so multi-day
         # captures and privacy_stats survive restarts. Env still overrides.
         os.environ.setdefault("USE_IN_MEMORY_DB", "0")
+        hotspot_mode.enable()
         libinspector.core.start_threads()
+        # libinspector commits every packet; the default journal fsyncs each one (~250 pkt/s),
+        # so the processor falls minutes behind and stamps flows late. WAL: ~30k writes/s.
+        db_conn, db_lock = libinspector.global_state.db_conn_and_lock
+        with db_lock:
+            db_conn.execute("PRAGMA journal_mode=WAL")
+            db_conn.execute("PRAGMA synchronous=NORMAL")
         extra_threads = [
             safe_loop.SafeLoopThread(api_worker_thread, name="Device API Thread", sleep_time=15),
             safe_loop.SafeLoopThread(device_detail_page.label_thread, name="Device Label Thread", sleep_time=15),
             safe_loop.SafeLoopThread(privacy_labels_page.snapshot_all, name="Privacy Snapshot Thread",
-                                     sleep_time=privacy_labels_page.SNAPSHOT_SECONDS)
+                                     sleep_time=privacy_labels_page.SNAPSHOT_SECONDS),
+            safe_loop.SafeLoopThread(privacy_labels_page.resolve_ptr_names, name="PTR Lookup Thread",
+                                     sleep_time=60)
         ]
         with libinspector.global_state.global_state_lock:
-            libinspector.global_state.custom_packet_callback_func = device_detail_page.save_labeled_activity_packets
+            libinspector.global_state.custom_packet_callback_func = _packet_callback
             libinspector.global_state.active_threads.extend(extra_threads)
         if common.config_get("event_inference", False):
             # Download the models

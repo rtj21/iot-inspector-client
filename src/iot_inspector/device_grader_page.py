@@ -26,7 +26,9 @@ import time
 import streamlit as st
 
 import common
+import privacy_labels_page
 from libinspector.privacy import is_ad_tracked
+from privacy_scoring import encryption_breakdown, unnamed_ips
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +71,11 @@ _GRADE_COLORS = {
 # Scoring helpers
 # ---------------------------------------------------------------------------
 
-def _score_ad_tracking(hostnames: list[str]) -> tuple[int, str]:
+def _score_ad_tracking(hostnames: list[str], n_unnamed: int = 0) -> tuple[int, str]:
     """Return (0-100, note). Lower score = more ad/tracker contact."""
+    if not hostnames and n_unnamed:
+        # Destinations hidden (no DNS/SNI): absence of trackers is unverifiable, not clean.
+        return 50, f"{n_unnamed} remote IP(s) never named by DNS/SNI — tracker contact cannot be checked."
     if not hostnames:
         return 80, "No outbound hostnames recorded yet."
     ad_hosts = [h for h in hostnames if is_ad_tracked(h)]
@@ -96,11 +101,12 @@ def _score_vendor_id(meta: dict, api_output: dict) -> tuple[int, str]:
     return 20, "Vendor is unknown — device could not be identified."
 
 
-def _score_hostname_diversity(hostnames: list[str]) -> tuple[int, str]:
-    """Return (0-100, note). Too many distinct hosts lowers the score."""
-    n = len(set(hostnames))
+def _score_hostname_diversity(hostnames: list[str], n_unnamed: int = 0) -> tuple[int, str]:
+    """Return (0-100, note). Too many distinct hosts (named or unnamed IPs) lowers the score."""
+    nh = len(set(hostnames))
+    n = nh + n_unnamed
     score = max(0, round(100 - (n / _MAX_HOSTNAMES) * 100))
-    return score, f"{n} distinct remote hostname(s) contacted."
+    return score, f"{n} distinct remote destination(s): {nh} hostname(s) + {n_unnamed} unnamed IP(s)."
 
 
 def _score_traffic_volume(mac_address: str) -> tuple[int, str]:
@@ -123,11 +129,17 @@ def _score_traffic_volume(mac_address: str) -> tuple[int, str]:
     return score, note
 
 
-def _score_encryption(meta: dict, hostnames: list[str]) -> tuple[int, str]:
+def _score_encryption(meta: dict, hostnames: list[str], stats: dict = None) -> tuple[int, str]:
     """
-    Rough heuristic: devices that only talk to HTTPS/TLS endpoints score well.
-    We infer this from hostname patterns and device category (from metadata).
+    Measured share of remote bytes on TLS ports when traffic exists; otherwise
+    the old heuristic from hostname patterns and device category (from metadata).
     """
+    e = encryption_breakdown(stats or {})
+    if e["total"]:
+        note = f"Measured: {e['pct_encrypted']}% of remote bytes on TLS ports"
+        if e["plaintext_ports"]:
+            note += f"; plaintext on {', '.join(e['plaintext_ports'])}"
+        return e["pct_encrypted"], note + "."
     dhcp_hostname = meta.get("dhcp_hostname", "").lower()
     # Categories known to use TLS well
     tls_friendly_keywords = ["google", "amazon", "apple", "roku", "philips", "lifx", "tp-link", "nest"]
@@ -161,12 +173,14 @@ def _grade_device(device_dict: dict) -> dict:
     hostnames_str = common.get_remote_hostnames(mac)
     hostnames = [h for h in hostnames_str.split("+") if h] if hostnames_str else []
     api_output = common.config_get(f"device_details@{mac}", default={})
+    stats = privacy_labels_page.get_traffic_stats(mac)   # all-time, shared with Privacy Labels
+    n_unnamed = len(unnamed_ips(stats))
 
-    ad_score,  ad_note  = _score_ad_tracking(hostnames)
+    ad_score,  ad_note  = _score_ad_tracking(hostnames, n_unnamed)
     vid_score, vid_note = _score_vendor_id(meta, api_output)
-    hd_score,  hd_note  = _score_hostname_diversity(hostnames)
+    hd_score,  hd_note  = _score_hostname_diversity(hostnames, n_unnamed)
     tv_score,  tv_note  = _score_traffic_volume(mac)
-    enc_score, enc_note = _score_encryption(meta, hostnames)
+    enc_score, enc_note = _score_encryption(meta, hostnames, stats)
 
     scores = {
         "ad_tracking":        (ad_score,  ad_note),
@@ -187,6 +201,7 @@ def _grade_device(device_dict: dict) -> dict:
         "name":       common.get_device_custom_name(mac),
         "meta":       meta,
         "hostnames":  hostnames,
+        "stats":      stats,
         "api_output": api_output,
         "scores":     scores,
         "total":      total,
@@ -286,6 +301,28 @@ def _render_device_detail(graded: dict):
                     st.markdown(f"✓ {h}")
         else:
             st.caption("No hostnames recorded yet.")
+
+    # ---- All-time traffic evidence (same accumulator as Privacy Labels) ----
+    stats = graded["stats"]
+    st.divider()
+    st.markdown("##### All-time traffic evidence")
+    fmt = privacy_labels_page._fmt_bytes
+    t1, t2, t3, t4, t5 = st.columns(5)
+    t1.metric("Connections", f"{stats['flow_count']:,}",
+              help=f"{stats['remote_flows']:,} remote · {stats['local_flows']:,} local")
+    t2.metric("Upload", fmt(stats["upload_bytes"]))
+    t3.metric("Download", fmt(stats["download_bytes"]))
+    t4.metric("Domains", len(stats["unique_domains"]))
+    t5.metric("Unnamed remote IPs", len(unnamed_ips(stats)),
+              help="Remote IPs never named by DNS or TLS SNI.")
+    privacy_labels_page.render_measured_evidence(graded["mac"], stats)
+    if stats["unique_countries"]:
+        st.markdown("**Countries:** " + ", ".join(stats["unique_countries"]))
+    providers = privacy_labels_page.hosting_providers(stats)
+    if providers:
+        st.markdown("**Hosting providers of unnamed IPs** (reverse DNS): "
+                    + ", ".join(f"{p} ({n} IPs)" for p, n in providers.items()))
+        st.caption("Unnamed IPs: " + ", ".join(unnamed_ips(stats)))
 
 
 # ---------------------------------------------------------------------------

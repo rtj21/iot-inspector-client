@@ -29,6 +29,12 @@ Schema (privacy_stats):
     upload_bytes, download_bytes            INTEGER
     unique_countries, unique_domains, tracker_domains   TEXT (JSON list)
     open_flows        TEXT  (JSON {pair_key: last_seen_ts})
+    remote_ips        TEXT  (JSON {ip: hostname or ""})  -- "" = never named
+                            by DNS/SNI; reverse DNS for those goes to ptr_names
+    port_bytes        TEXT  (JSON {"tcp/443": bytes})  -- remote traffic by peer port
+
+dns_queries (mac_address, resolver_ip, n, first_ts, last_ts): plain DNS queries
+per resolver, from a packet callback (libinspector keeps DNS out of network_flows).
     first_flow_ts     REAL  -- earliest merged row
     last_flow_ts      REAL  -- upper bound already merged (observation end)
     updated_at        INTEGER
@@ -39,16 +45,19 @@ import io
 import ipaddress
 import json
 import logging
+import socket
 import time
 import zipfile
 
+import scapy.all as sc
 import streamlit as st
 
 import common
 import libinspector.global_state
 from libinspector.privacy import get_country_from_ip_addr, is_ad_tracked
 from privacy_scoring import (
-    DIMENSIONS, GRADES, RETENTION_OPTIONS, grade_device,
+    DIMENSIONS, GRADES, PUBLIC_DNS_IPS, RETENTION_OPTIONS, encryption_breakdown,
+    grade_convergence, grade_device, hidden_share, measured_encryption, unnamed_ips,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,7 +80,16 @@ FLOW_IDLE_SECONDS = 60
 SNAPSHOT_SECONDS  = 3600   # privacy_snapshots cadence (background thread)
 
 _SNAPSHOT_STAT_COLS = ("flow_count", "remote_flows", "local_flows", "upload_bytes",
-                       "download_bytes", "n_domains", "n_countries", "n_trackers")
+                       "download_bytes", "n_domains", "n_countries", "n_trackers",
+                       "n_unnamed_ips", "n_remote_ips", "pct_encrypted", "n_public_resolvers")
+
+
+def _fmt_bytes(n: int) -> str:
+    for unit in ("B", "kB", "MB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.2f} GB"
 
 
 def grade_badge(grade: str, size: int = 36) -> str:
@@ -145,6 +163,20 @@ def _ensure_schema():
             db_conn.execute("ALTER TABLE privacy_stats ADD COLUMN open_flows TEXT DEFAULT '{}'")
             db_conn.execute("DELETE FROM privacy_stats")
             logger.warning("[privacy_labels] privacy_stats migrated to v4 — rebuilding from network_flows.")
+        if "remote_ips" not in cols:
+            db_conn.execute("ALTER TABLE privacy_stats ADD COLUMN remote_ips TEXT DEFAULT '{}'")
+            db_conn.execute("DELETE FROM privacy_stats")
+            logger.warning("[privacy_labels] privacy_stats migrated to v5 — rebuilding from network_flows.")
+        if "port_bytes" not in cols:
+            db_conn.execute("ALTER TABLE privacy_stats ADD COLUMN port_bytes TEXT DEFAULT '{}'")
+            db_conn.execute("DELETE FROM privacy_stats")
+            logger.warning("[privacy_labels] privacy_stats migrated to v6 — rebuilding from network_flows.")
+        db_conn.execute("""
+            CREATE TABLE IF NOT EXISTS dns_queries (
+                mac_address TEXT, resolver_ip TEXT, n INTEGER, first_ts INTEGER, last_ts INTEGER,
+                PRIMARY KEY (mac_address, resolver_ip)
+            )
+        """)
         db_conn.execute(f"""
             CREATE TABLE IF NOT EXISTS privacy_snapshots (
                 ts INTEGER, mac_address TEXT, period TEXT,
@@ -152,6 +184,15 @@ def _ensure_schema():
                 {', '.join(f'{d}_score INTEGER, {d}_grade TEXT, {d}_final TEXT' for d in DIMENSIONS)},
                 overall TEXT, missing_fields INTEGER,
                 PRIMARY KEY (ts, mac_address)
+            )
+        """)
+        snap_cols = {r["name"] for r in db_conn.execute("PRAGMA table_info(privacy_snapshots)")}
+        for c in _SNAPSHOT_STAT_COLS:
+            if c not in snap_cols:
+                db_conn.execute(f"ALTER TABLE privacy_snapshots ADD COLUMN {c} INTEGER")
+        db_conn.execute("""
+            CREATE TABLE IF NOT EXISTS ptr_names (
+                ip_address TEXT PRIMARY KEY, ptr TEXT, updated_ts INTEGER
             )
         """)
         db_conn.execute("""
@@ -174,7 +215,7 @@ def _load_accumulated_stats(mac: str, db_conn, rwlock) -> dict:
             flow_count=0, remote_flows=0, local_flows=0,
             upload_bytes=0, download_bytes=0,
             unique_countries=[], unique_domains=[], tracker_domains=[],
-            open_flows={}, first_flow_ts=0.0, last_flow_ts=0.0, updated_at=0,
+            open_flows={}, remote_ips={}, port_bytes={}, first_flow_ts=0.0, last_flow_ts=0.0, updated_at=0,
         )
     return dict(
         flow_count       = row["flow_count"],
@@ -186,6 +227,8 @@ def _load_accumulated_stats(mac: str, db_conn, rwlock) -> dict:
         unique_domains   = json.loads(row["unique_domains"]   or "[]"),
         tracker_domains  = json.loads(row["tracker_domains"]  or "[]"),
         open_flows       = json.loads(row["open_flows"]       or "{}"),
+        remote_ips       = json.loads(row["remote_ips"]       or "{}"),
+        port_bytes       = json.loads(row["port_bytes"]       or "{}"),
         first_flow_ts    = float(row["first_flow_ts"] or 0.0),
         last_flow_ts     = float(row["last_flow_ts"]  or 0.0),
         updated_at       = row["updated_at"] or 0,
@@ -204,6 +247,8 @@ def merge_flow_rows(acc: dict, rows, mac: str, lan_macs: set, upper_ts: float,
     """
     acc = dict(acc)
     open_flows = dict(acc["open_flows"])
+    remote_ips = dict(acc.get("remote_ips", {}))
+    port_bytes = dict(acc.get("port_bytes", {}))
     countries, domains, trackers = (set(acc[k]) for k in
                                     ("unique_countries", "unique_domains", "tracker_domains"))
     first_ts = acc["first_flow_ts"]
@@ -237,6 +282,10 @@ def merge_flow_rows(acc: dict, rows, mac: str, lan_macs: set, upper_ts: float,
             country = country_of(peer_ip) if peer_ip else ""
             if country and country != "(local network)":
                 countries.add(country)
+            if peer_ip:
+                remote_ips[peer_ip] = peer_host or remote_ips.get(peer_ip, "")
+            pk = f"{row['protocol']}/{row[f'{peer}_port']}"
+            port_bytes[pk] = port_bytes.get(pk, 0) + nbytes
         if peer_host:
             domains.add(peer_host)
             if is_tracker(peer_host):
@@ -250,6 +299,8 @@ def merge_flow_rows(acc: dict, rows, mac: str, lan_macs: set, upper_ts: float,
         tracker_domains=sorted(trackers),
         open_flows={k: t for k, t in open_flows.items()
                     if t >= upper_ts - FLOW_IDLE_SECONDS},
+        remote_ips=remote_ips,
+        port_bytes=port_bytes,
         first_flow_ts=first_ts,
         last_flow_ts=max(acc["last_flow_ts"], upper_ts),
     )
@@ -283,7 +334,7 @@ def _update_accumulated_stats(mac: str):
 
     cols = ("flow_count", "remote_flows", "local_flows", "upload_bytes", "download_bytes",
             "unique_countries", "unique_domains", "tracker_domains", "open_flows",
-            "first_flow_ts", "last_flow_ts", "updated_at")
+            "remote_ips", "port_bytes", "first_flow_ts", "last_flow_ts", "updated_at")
     values = [json.dumps(merged[c]) if isinstance(merged[c], (list, dict)) else merged[c]
               for c in cols]
     with rwlock:
@@ -314,6 +365,124 @@ def reset_traffic_stats(mac: str):
         db_conn.execute("DELETE FROM privacy_stats WHERE mac_address = ?", (mac,))
         db_conn.commit()
     logger.info("[privacy_labels] Wiped privacy_stats for %s", mac)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Reverse DNS for unnamed remote IPs  (kept out of libinspector's hostnames
+# table, so PTR names never count as contacted domains)
+# ──────────────────────────────────────────────────────────────────────────────
+
+_SECOND_LEVEL = {"co", "com", "net", "org", "ac", "gov", "edu"}
+
+
+def ptr_provider(ptr: str) -> str:
+    """'ec2-3-64-85-28.eu-central-1.compute.amazonaws.com' → 'amazonaws.com'."""
+    # ponytail: last-2/3-labels heuristic; use tldextract if odd ccTLDs show up.
+    labels = ptr.lower().rstrip(".").split(".")
+    n = 3 if len(labels) >= 3 and labels[-2] in _SECOND_LEVEL and len(labels[-1]) == 2 else 2
+    return ".".join(labels[-n:])
+
+
+def resolve_ptr_names(batch: int = 50):
+    """Background thread body: reverse-resolve unnamed remote IPs not yet looked up."""
+    _ensure_schema()
+    db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+    with rwlock:
+        done = {r["ip_address"] for r in db_conn.execute("SELECT ip_address FROM ptr_names")}
+        todo = {ip for r in db_conn.execute("SELECT remote_ips FROM privacy_stats")
+                for ip, host in json.loads(r["remote_ips"] or "{}").items()
+                if not host and ip not in done}
+    for ip in sorted(todo)[:batch]:
+        try:
+            ptr = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            ptr = ""   # no PTR record: remember the miss, don't retry
+        with rwlock:
+            db_conn.execute("INSERT OR REPLACE INTO ptr_names VALUES (?, ?, ?)",
+                            (ip, ptr, int(time.time())))
+
+
+def record_dns_query(pkt):
+    """Packet callback: count plain DNS queries per (device, resolver)."""
+    l4 = pkt[sc.UDP] if sc.UDP in pkt else pkt[sc.TCP] if sc.TCP in pkt else None
+    if l4 is None or l4.dport != 53 or sc.IP not in pkt or sc.Ether not in pkt \
+            or not pkt.haslayer(sc.DNS) or pkt[sc.DNS].qr != 0:
+        return
+    mac = pkt[sc.Ether].src
+    if mac == libinspector.global_state.host_mac_addr:
+        return   # the spoofing host re-forwarding a device's query
+    _ensure_schema()
+    now = int(time.time())
+    db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+    with rwlock:
+        db_conn.execute(
+            "INSERT INTO dns_queries VALUES (?, ?, 1, ?, ?) ON CONFLICT(mac_address, resolver_ip) "
+            "DO UPDATE SET n = n + 1, last_ts = excluded.last_ts",
+            (mac, pkt[sc.IP].dst, now, now))
+
+
+def dns_evidence(mac: str, stats: dict) -> dict:
+    """Resolvers used: local (gateway / hotspot) vs public ones that bypass the
+    network's DNS, plus DoT/DoH (flows to well-known public resolvers)."""
+    _ensure_schema()
+    db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+    with rwlock:
+        resolvers = {r["resolver_ip"]: r["n"] for r in db_conn.execute(
+            "SELECT resolver_ip, n FROM dns_queries WHERE mac_address = ? ORDER BY n DESC", (mac,))}
+    public = {ip: n for ip, n in resolvers.items() if not _is_private_ip(ip)}
+    encrypted = sorted(ip for ip in stats.get("remote_ips", {}) if ip in PUBLIC_DNS_IPS)
+    return dict(resolvers=resolvers, public=public, encrypted_dns=encrypted,
+                n_public_resolvers=len(set(public) | set(encrypted)))
+
+
+def measured_evidence(mac: str, stats: dict) -> dict:
+    """Traffic-derived evidence shown next to the label; does not change the grade
+    except encryption, which is the B4 default when the auditor left it unset."""
+    e = encryption_breakdown(stats)
+    hs = hidden_share(stats)
+    return dict(encryption=e, measured_encryption=measured_encryption(stats),
+                hidden_share=hs, n_remote_ips=len(stats.get("remote_ips", {})),
+                dns=dns_evidence(mac, stats))
+
+
+def render_measured_evidence(mac: str, stats: dict):
+    ev = measured_evidence(mac, stats)
+    e, dns = ev["encryption"], ev["dns"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Encrypted remote bytes", f"{e['pct_encrypted']}%" if e["total"] else "—",
+              help=f"Measured B4: {ev['measured_encryption']}. TLS ports {_fmt_bytes(e['enc'])}, "
+                   f"plaintext {_fmt_bytes(e['plain'])}, other ports {_fmt_bytes(e['other'])}.")
+    c2.metric("Hidden destinations", f"{ev['hidden_share']:.0%}" if ev["hidden_share"] is not None else "—",
+              help=f"{len(unnamed_ips(stats))} of {ev['n_remote_ips']} remote IPs never named by DNS/SNI.")
+    c3.metric("Public DNS resolvers", dns["n_public_resolvers"],
+              help="Resolvers outside the LAN bypass the network's own DNS (and any filtering on it).")
+    if e["plaintext_ports"]:
+        st.warning("Plaintext remote traffic on: " + ", ".join(e["plaintext_ports"]), icon="🔓")
+    lines = []
+    if dns["resolvers"]:
+        lines.append("DNS queries per resolver: " + ", ".join(
+            f"{ip}{' (public)' if ip in dns['public'] else ''} ×{n}" for ip, n in dns["resolvers"].items()))
+    if dns["encrypted_dns"]:
+        lines.append("Encrypted DNS (DoT/DoH) to: " + ", ".join(dns["encrypted_dns"]))
+    for line in lines:
+        st.caption(line)
+
+
+def hosting_providers(stats: dict) -> dict:
+    """{provider: n_ips} over this device's unnamed IPs, from reverse DNS."""
+    ips = unnamed_ips(stats)
+    if not ips:
+        return {}
+    db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+    with rwlock:
+        ptrs = dict(db_conn.execute(
+            f"SELECT ip_address, ptr FROM ptr_names WHERE ip_address IN ({','.join('?' * len(ips))})",
+            ips).fetchall())
+    out = {}
+    for ip in ips:
+        p = ptr_provider(ptrs[ip]) if ptrs.get(ip) else ("(no PTR)" if ip in ptrs else "(pending)")
+        out[p] = out.get(p, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -357,6 +526,10 @@ def _snapshot_row(ts: int, mac: str, period: str, stats: dict, g: dict) -> dict:
                n_domains=len(stats["unique_domains"]),
                n_countries=len(stats["unique_countries"]),
                n_trackers=len(stats["tracker_domains"]),
+               n_unnamed_ips=len(unnamed_ips(stats)),
+               n_remote_ips=len(stats.get("remote_ips", {})),
+               pct_encrypted=encryption_breakdown(stats)["pct_encrypted"],
+               n_public_resolvers=dns_evidence(mac, stats)["n_public_resolvers"],
                overall=g["overall"], missing_fields=len(g["missing"]))
     for d in DIMENSIONS:
         row.update({f"{d}_score": g["scores"][d], f"{d}_grade": g["computed"][d],
@@ -368,6 +541,11 @@ def snapshot_all():
     """Background thread body: record one graded snapshot per device."""
     _ensure_schema()
     ts, period = int(time.time()), current_period()
+    db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+    with rwlock:
+        last = db_conn.execute("SELECT MAX(ts) FROM privacy_snapshots").fetchone()[0] or 0
+    if ts - last < SNAPSHOT_SECONDS // 2:
+        return  # another snapshot thread (e.g. after a Streamlit module reload) just ran
     rows = [_snapshot_row(ts, d["mac_address"], period, stats, grade_device(stats, saved))
             for d in common.get_all_devices()
             for stats, saved in [(get_traffic_stats(d["mac_address"]),
@@ -435,6 +613,14 @@ def build_dataset_zip() -> bytes:
             countries=";".join(stats["unique_countries"]),
             trackers=";".join(stats["tracker_domains"]),
             domains=";".join(stats["unique_domains"]),
+            unnamed_ips=";".join(unnamed_ips(stats)),
+            hosting_providers_ptr=";".join(f"{p}={n}" for p, n in hosting_providers(stats).items()),
+            measured_encryption=measured_encryption(stats),
+            plaintext_ports=";".join(encryption_breakdown(stats)["plaintext_ports"]),
+            port_bytes=json.dumps(stats.get("port_bytes", {})),
+            hidden_share=hidden_share(stats),
+            dns_resolvers=";".join(f"{ip}={n}" for ip, n in dns_evidence(mac, stats)["resolvers"].items()),
+            encrypted_dns=";".join(dns_evidence(mac, stats)["encrypted_dns"]),
             overrides=json.dumps(g["overrides"]),
             missing=";".join(g["missing"]),
             **{f"field_{k}": ";".join(v) if isinstance(v, list) else v
@@ -449,7 +635,21 @@ def build_dataset_zip() -> bytes:
         z.writestr("markers.csv", _csv(markers))
         z.writestr("labels_current.csv", _csv(labels))
         z.writestr("traffic_per_minute.csv", _csv(per_minute))
+        z.writestr("convergence.csv", _csv(convergence_rows(snapshots)))
     return buf.getvalue()
+
+
+def convergence_rows(snapshots: list[dict]) -> list[dict]:
+    """One row per (device, grade column): hours until it settled on its final value."""
+    by_mac = {}
+    for s in sorted(snapshots, key=lambda s: s["ts"]):
+        by_mac.setdefault(s["mac_address"], []).append(s)
+    out = []
+    for mac, snaps in by_mac.items():
+        for key in ("overall", *(f"{d}_grade" for d in DIMENSIONS)):
+            out.append(dict(mac_address=mac, name=common.get_device_custom_name(mac),
+                            grade=key, **grade_convergence(snaps, key)))
+    return out
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -521,7 +721,7 @@ def _render_dashboard(devices: list[dict]):
             f"**{name}**{marks}  \n"
             f"`{mac}` &nbsp; `{d['ip_address']}`  \n"
             f"<span style='font-size:11px;color:grey;'>"
-            f"{stats['flow_count']:,} connections · {stats['upload_bytes']/1e6:.1f} MB ↑ · "
+            f"{stats['flow_count']:,} connections · {_fmt_bytes(stats['upload_bytes'])} ↑ · "
             f"last updated {updated}</span>",
             unsafe_allow_html=True,
         )
@@ -753,8 +953,9 @@ def _render_label_tab(mac: str, name: str, stats: dict, saved: dict):
             f"Data Collected: {', '.join(f['data_types'])}",
             f"Collection Frequency: {f['collection_freq']}",
             f"Granularity: {f['granularity']}",
-            f"Upload (all-time): {stats['upload_bytes'] / 1_000_000:.1f} MB",
-            f"Distinct domains (all-time): {len(stats['unique_domains'])}",
+            f"Upload (all-time): {_fmt_bytes(stats['upload_bytes'])}",
+            f"Distinct domains (all-time): {len(stats['unique_domains'])}"
+            f" + {len(unnamed_ips(stats))} unnamed IPs",
             f"Connections (all-time): {stats['flow_count']:,}",
         ], "awareness" in ov), unsafe_allow_html=True)
         st.markdown(_detail_block("🗄️", "Storage", final["storage"], [
@@ -789,7 +990,7 @@ def _render_label_tab(mac: str, name: str, stats: dict, saved: dict):
         st.caption(f"📝 Notes: {saved['notes']}")
 
 
-def _render_traffic_tab(stats: dict, saved: dict):
+def _render_traffic_tab(mac: str, stats: dict, saved: dict):
     st.markdown("#### All-time Traffic Metrics")
     st.caption(f"Accumulated across **all** capture sessions. Flows newer than "
                f"{SETTLE_SECONDS} s are merged on a later load, once settled.")
@@ -808,10 +1009,13 @@ def _render_traffic_tab(stats: dict, saved: dict):
               delta_color="inverse")
     m3.metric("Countries", len(stats["unique_countries"]))
     m4.metric("Tracker domains", len(stats["tracker_domains"]))
-    m5, m6, m7 = st.columns(3)
-    m5.metric("Upload (all-time)", f"{stats['upload_bytes'] / 1_000_000:.2f} MB")
-    m6.metric("Download (all-time)", f"{stats['download_bytes'] / 1_000_000:.2f} MB")
+    m5, m6, m7, m8 = st.columns(4)
+    m5.metric("Upload (all-time)", _fmt_bytes(stats['upload_bytes']))
+    m6.metric("Download (all-time)", _fmt_bytes(stats['download_bytes']))
     m7.metric("Unique Domains", len(stats["unique_domains"]))
+    m8.metric("Unnamed remote IPs", len(unnamed_ips(stats)),
+              help="Remote IPs never named by DNS or TLS SNI (device skipped DNS). "
+                   "Counted as destinations in Awareness.")
 
     st.markdown("---")
     g = grade_device(stats, saved)
@@ -831,6 +1035,14 @@ def _render_traffic_tab(stats: dict, saved: dict):
     if stats["unique_domains"]:
         with st.expander(f"All domains ({len(stats['unique_domains'])})"):
             st.write(", ".join(stats["unique_domains"]))
+    st.markdown("**Measured evidence**")
+    render_measured_evidence(mac, stats)
+    providers = hosting_providers(stats)
+    if providers:
+        st.markdown("**Hosting providers of unnamed IPs** (reverse DNS, not what the device asked for): "
+                    + ", ".join(f"{p} ({n} IPs)" for p, n in providers.items()))
+        with st.expander(f"Unnamed IPs ({len(unnamed_ips(stats))})"):
+            st.write(", ".join(unnamed_ips(stats)))
 
 
 def _render_experiment_log(devices: list[dict]):
@@ -868,6 +1080,19 @@ def _render_experiment_log(devices: list[dict]):
                             f"{' · ' + m['mac_address'] if m['mac_address'] else ''}"
                             f"{' · ' + m['note'] if m['note'] else ''}")
 
+    with st.expander("📈 Grade convergence (from hourly snapshots)"):
+        _ensure_schema()
+        db_conn, rwlock = libinspector.global_state.db_conn_and_lock
+        with rwlock:
+            snaps = [dict(r) for r in db_conn.execute("SELECT * FROM privacy_snapshots")]
+        rows = [r for r in convergence_rows(snaps) if r["grade"] == "overall"]
+        if rows:
+            st.caption("hours_to_stable: capture time before the overall grade reached its current value "
+                       "for good · stable_for_hours: how long it has held since (the evidence margin).")
+            st.dataframe(rows, hide_index=True, use_container_width=True)
+        else:
+            st.caption("No snapshots yet — the first is taken at app start, then hourly.")
+
     if st.button("📦 Prepare dataset export"):
         st.download_button("⬇️ Download dataset (zip of CSVs)", build_dataset_zip(),
                            file_name=f"privacy_dataset_{time.strftime('%Y%m%d_%H%M')}.zip",
@@ -889,7 +1114,7 @@ def _render_label_editor(device: dict):
     with tab_label:
         _render_label_tab(mac, name, stats, saved)
     with tab_traffic:
-        _render_traffic_tab(stats, saved)
+        _render_traffic_tab(mac, stats, saved)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
