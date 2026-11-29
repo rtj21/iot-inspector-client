@@ -298,3 +298,5 @@ by DNS-less devices (Tuya scored 100 on diversity before the change).
 5. A1-X thresholds (10/h, 60/h) and the D5 cap (−3) are author choices.
 6. Broadcast/multicast LAN traffic (e.g. Tuya UDP 6667) is not counted.
 7. Hourly snapshot resolution limits convergence precision (7.6).
+8. Host-side capture outages (e.g. the hotspot Wi-Fi adapter crashing) look like
+   device silence in the data; see [observations.md](observations.md) O1.
