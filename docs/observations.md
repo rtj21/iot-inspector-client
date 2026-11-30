@@ -5,6 +5,49 @@ was observed, the evidence, and what it means for the data.
 
 ---
 
+## 2026-11-30 — Idle baseline, 02:30–13:12 (hotspot, ~10.7 h)
+
+App restarted 02:30 (`[hotspot_mode] Capturing …` 02:30:10); experiment period
+`idle` started 02:32 and still open at 13:12. No network-wide gap > 5 min;
+75,280 flow rows. Grades are from hourly `privacy_snapshots` (last 12:30).
+
+| Device | Active | Up / Down | Destinations | Overall grade |
+|---|---|---|---|---|
+| 6× Tuya | whole window | ~0.15 / ~0.11 MB each | `a3.tuyaeu.com` only (0–2 domains, 1 country, 0 trackers) | D every snapshot |
+| Google Nest Hub `1c:53:f9:c6:7a:a3` | whole window | 10.1 / 55.4 MB | 30 domains, 1 country, 9 trackers | E every snapshot |
+| Samsung `04:d6:aa:3c:aa:9d` | 02:30–03:09 | 4.0 / 238 MB | 83 domains, 11 countries, 15 trackers | E |
+
+### O9. Tuya devices: constant low heartbeat, no DNS
+- **Observed:** each Tuya device ~1,500 flow rows / ~250 KB total in 10.7 h, to a
+  single Tuya EU endpoint; `dns_queries` has **no rows** for any of them;
+  `pct_encrypted` = 100.
+- **Interpretation:** cloud endpoints are hard-coded IPs (consistent with §7.5 of
+  the change log). Idle behaviour is stable enough to serve as the baseline.
+
+### O10. Nest Hub dominates traffic and bypasses the local resolver
+- **Observed:** 59.5k of 75.3k flow rows. DNS: 8.8.4.4 ×6,122, 8.8.8.8 ×6,100,
+  hotspot resolver 192.168.137.1 ×6,013 — about two-thirds of lookups skip the
+  local resolver (`n_public_resolvers` = 2). Top hosts: `ccp-lh.googleusercontent.com`,
+  `www.gstatic.com`, `play.googleapis.com`, `clients3.google.com`,
+  `assistant-s3-pa.googleapis.com`. `pct_encrypted` = 99.
+- **Impact:** DNS-based hostname labelling on the host only sees a third of the
+  Hub's lookups; names come from SNI/rDNS for the rest.
+
+### O11. Samsung device is a phone (confirms O3)
+- **Observed:** 238 MB down in 39 min, Play/Assistant/gstatic hosts plus
+  `stream.tuyaeu.com` (the Tuya app), then left at 03:09.
+- **Impact:** exclude from device results; its presence briefly overlapped the
+  start of the idle period (02:32–03:09).
+
+### O12. Grades fully converged during idle
+- **Observed:** every hourly snapshot in the window has the same overall grade
+  per device (Tuya `D`, Nest Hub `E`). Control is `F` for all devices (no
+  manual control/transparency inputs entered).
+- **Impact:** idle-baseline grades are settled; any change during an `active`
+  period can be attributed to the activity.
+
+---
+
 ## 2026-11-29 — Hotspot run (capture started 02:06, Windows Mobile Hotspot)
 
 Setup: hotspot adapter `Local Area Connection* 2` (192.168.137.1), `hotspot_mode`
