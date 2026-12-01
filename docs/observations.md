@@ -5,6 +5,43 @@ was observed, the evidence, and what it means for the data.
 
 ---
 
+## 2026-12-01 — Startup race, then hotspot run 03:03–14:21
+
+### O13. App silently fell back to ARP-spoofing the home LAN when started before the hotspot was ready
+- **Observed:** at ~02:57 the hotspot reported `On` but no adapter held
+  192.168.137.1; the address appeared seconds later. The app launched at 02:58:13.
+  When the core started (03:02:13, on first page load) there was no
+  `[hotspot_mode] Capturing …` line; instead
+  `[networking] Gateway IP address: 192.168.50.1 … Host IP address: 192.168.50.217`
+  (Ethernet), `[arp_spoof] Gateway … MAC address not found` and
+  `Spoofing internet traffic for 7 devices` on the home LAN.
+- **Cause:** `hotspot_mode.enable()` looks the adapter up in `scapy.conf.ifaces`,
+  which is populated once at import (process start, 02:58:23) — before the hotspot
+  adapter had its address. `enable()` then returns `False` and libinspector's
+  normal spoofing mode runs, with no error.
+- **Duration:** 03:02:15 → ~03:02:45 (process killed). No `192.168.50.x` flows
+  were stored.
+- **Fix applied:** restarted at 03:03:12 once scapy listed the adapter;
+  `[hotspot_mode] Capturing on Local Area Connection* 2` at 03:03:51.
+- **To prevent:** start the app only after `Local Area Connection* 2` shows
+  192.168.137.1, or make `hotspot_mode` wait/refuse instead of falling back when a
+  hotspot is up but not yet visible to scapy.
+
+### O14. ARP spoof thread still runs in hotspot mode — harmless
+- **Observed:** `[arp_spoof] Spoofed internet traffic for 10 devices` keeps logging
+  after the hotspot line (also ~4,900 times on 2026-11-30).
+- **Interpretation:** gateway and host are both 192.168.137.1 on the hotspot
+  adapter, so the replies advertise this PC's real MAC; nothing on the home LAN is
+  touched. Do not read these lines as evidence of spoofing.
+
+### O15. Run summary 03:03:51–14:21 (~10.6 h, idle period continues)
+- 36,108 flow rows; all 6 Tuya devices rejoined by 03:04 (~850–950 rows each,
+  continuous to 14:20); Nest Hub 10.4k rows; hotspot host `5a:96:1d:57:54:09`
+  8.6k rows (DNS/DHCP responses); Samsung phone present 03:03–03:19 only.
+- No network-wide gaps observed; no repeat of the O1 adapter crash.
+
+---
+
 ## 2026-11-30 — Idle baseline, 02:30–13:12 (hotspot, ~10.7 h)
 
 App restarted 02:30 (`[hotspot_mode] Capturing …` 02:30:10); experiment period
